@@ -17,7 +17,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="styles/base.css" />
-    <link rel="stylesheet" href="styles/trainer.css?v=player-reads-v20" />
+    <link rel="stylesheet" href="styles/trainer.css?v=preflop-recap-v21" />
   </head>
   <body>
     <header class="topbar">
@@ -74,6 +74,9 @@
               <div class="card-row board-row" id="board-cards" aria-live="polite">
                 <span class="empty-card">—</span><span class="empty-card">—</span><span class="empty-card">—</span><span class="empty-card">—</span><span class="empty-card">—</span>
               </div>
+              <p class="preflop-recap" id="preflop-recap" hidden>
+                <span>Preflop</span> <strong id="preflop-recap-text"></strong>
+              </p>
             </div>
 
             <div class="seat seat-hero">
@@ -260,6 +263,6 @@ Fish checks</textarea>
       </section>
     </main>
 
-    <script type="module" src="trainer.js?v=player-reads-v20"></script>
+    <script type="module" src="trainer.js?v=preflop-recap-v21"></script>
   </body>
 </html>

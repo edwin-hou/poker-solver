@@ -28,7 +28,7 @@ import {
   createSixHandedPracticeScenario,
   practiceScenarioKinds,
 } from "../src/multiway-practice.js?v=preflop-lines-v19";
-import { describeTrainerActions, trainerPostflopContext } from "../src/trainer-actions.js";
+import { describeTrainerActions, summarizePreflopReraise, trainerPostflopContext } from "../src/trainer-actions.js";
 import { FISH_PROFILES } from "../src/fish-model.js";
 import {
   POSTFLOP_BET_SIZES,
@@ -66,6 +66,8 @@ const elements = {
   opponentSeats: $("#opponent-seats"),
   heroCards: $("#hero-cards"),
   boardCards: $("#board-cards"),
+  preflopRecap: $("#preflop-recap"),
+  preflopRecapText: $("#preflop-recap-text"),
   heroStatus: $("#hero-status"),
   handLog: $("#hand-log"),
   historyBack: $("#history-back"),
@@ -2187,6 +2189,9 @@ function renderCards(moment, actions) {
     button.addEventListener("click", () => revealOpponentRange(moment, button.dataset.revealOpponentRange));
   }
   const board = [...moment.board];
+  const recap = board.length >= 3 ? summarizePreflopReraise(actions) : "";
+  elements.preflopRecap.hidden = !recap;
+  elements.preflopRecapText.textContent = recap;
   elements.boardCards.innerHTML = Array.from({ length: 5 }, (_, index) =>
     board[index] === undefined ? `<span class="empty-card">—</span>` : cardToHtml(board[index]),
   ).join("");

@@ -13,7 +13,7 @@ import {
 } from "../src/index.js";
 
 import { PRACTICE_FORCED_BETS, practiceScenarioKinds } from "../src/multiway-practice.js";
-import { describeTrainerActions, trainerPostflopContext } from "../src/trainer-actions.js";
+import { describeTrainerActions, summarizePreflopReraise, trainerPostflopContext } from "../src/trainer-actions.js";
 
 function seededRandom(seed = 1) {
   let value = seed >>> 0;
@@ -384,4 +384,26 @@ test("oversized openings deal and display a narrower public range", () => {
   assert.match(large.spotLabel, /oversized open/);
   assert.ok(openingRange(large).length < openingRange(normal).length);
   assert.ok(openingRange(large).every(({ classLabel }) => ["AA", "KK", "QQ", "JJ", "AKs", "AKo", "AQs"].includes(classLabel)));
+});
+
+test("the board recap names callers of the final preflop reraise", () => {
+  const squeeze = [
+    { street: "preflop", actor: "UTG", kind: "raise", committed: 12 },
+    { street: "preflop", actor: "HJ", kind: "call", committed: 12 },
+    { street: "preflop", actor: "Hero", kind: "raise", committed: 48 },
+    { street: "preflop", actor: "UTG", kind: "call", committed: 48 },
+  ];
+  assert.equal(summarizePreflopReraise(squeeze.slice(0, 2)), "");
+  assert.equal(summarizePreflopReraise(squeeze.slice(0, 3)), "");
+  assert.equal(summarizePreflopReraise(squeeze), "UTG called your $48 3-bet");
+  assert.equal(summarizePreflopReraise([
+    ...squeeze,
+    { street: "preflop", actor: "HJ", kind: "call", committed: 48 },
+    { street: "flop", actor: "BB", kind: "call", committed: 30 },
+  ]), "UTG and HJ called your $48 3-bet");
+  assert.equal(summarizePreflopReraise([
+    ...squeeze.slice(0, 3),
+    { street: "preflop", actor: "UTG", kind: "raise", committed: 110 },
+    { street: "preflop", actor: "Hero", kind: "call", committed: 110 },
+  ]), "You called UTG’s $110 4-bet");
 });

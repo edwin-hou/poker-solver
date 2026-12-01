@@ -51,6 +51,24 @@ export function describeTrainerActions(actions, { heroPosition, forcedBets }) {
   });
 }
 
+/** Describe who matched the last preflop reraise on this branch. */
+export function summarizePreflopReraise(actions) {
+  const preflop = actions.filter((entry) => entry.street === "preflop");
+  const raises = preflop.filter((entry) => entry.kind === "raise");
+  if (raises.length < 2) return "";
+
+  const reraise = raises.at(-1);
+  const callers = preflop.slice(preflop.indexOf(reraise) + 1)
+    .filter((entry) => entry.kind === "call")
+    .map((entry) => entry.actor === "Hero" ? "You" : entry.actor);
+  if (!callers.length) return "";
+
+  const names = callers.length === 1 ? callers[0]
+    : `${callers.slice(0, -1).join(", ")} and ${callers.at(-1)}`;
+  const raiser = reraise.actor === "Hero" ? "your" : `${reraise.actor}’s`;
+  return `${names} called ${raiser} $${reraise.committed} ${raises.length + 1}-bet`;
+}
+
 const POSTFLOP_ORDER = ["SB", "BB", "UTG", "HJ", "CO", "BTN"];
 
 /** Reuse the public hand state for play, range previews, and coaching. */
