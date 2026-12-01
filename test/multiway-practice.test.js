@@ -13,7 +13,7 @@ import {
 } from "../src/index.js";
 
 import { PRACTICE_FORCED_BETS, practiceScenarioKinds } from "../src/multiway-practice.js";
-import { describeTrainerActions } from "../src/trainer-actions.js";
+import { describeTrainerActions, trainerPostflopContext } from "../src/trainer-actions.js";
 
 function seededRandom(seed = 1) {
   let value = seed >>> 0;
@@ -347,4 +347,41 @@ test("recorded decisions keep the preflop price and track a new raise after a fl
   assert.equal(result[9].facing, "BB raise to $100 · $70 to call");
   assert.equal(result[9].paid, 0);
   assert.ok(actions.every((entry) => entry.facing === undefined));
+});
+
+test("postflop context uses the last shown raiser and Hero's actual checkback", () => {
+  const opponent = { id: "bb", position: "BB", stack: 390, profile: "aggressive", postflopLine: [] };
+  const source = {
+    heroPosition: "BTN", heroStack: 390, opponents: [opponent], pot: 63,
+    street: "flop", board: parseCards("Ks 7s 2d", { exact: 3 }),
+    actions: [
+      { street: "preflop", actor: "BB", kind: "raise" },
+      { street: "preflop", actor: "Hero", kind: "raise" },
+    ],
+  };
+  const flop = trainerPostflopContext(source, opponent, "postflop-first");
+  assert.equal(flop.preflopRaiseCount, 2);
+  assert.equal(flop.wasPreflopAggressor, false);
+  assert.equal(flop.donk, true);
+
+  source.street = "river";
+  source.board = parseCards("Ks 7s 2d 9c 3h", { exact: 5 });
+  source.actions.push({ street: "turn", actor: "BB", kind: "check" }, { street: "turn", actor: "Hero", kind: "check" });
+  const river = trainerPostflopContext(source, opponent, "postflop-first");
+  assert.equal(river.heroCheckedBackPreviousStreet, true);
+  assert.equal(river.donk, false);
+  assert.equal(river.profile, "aggressive");
+});
+
+test("oversized openings deal and display a narrower public range", () => {
+  const heroCards = parseCards("4s 6d", { exact: 2 });
+  const options = { heroCards, heroPosition: "BB", random: seededRandom(11) };
+  const normal = createSixHandedPracticeScenario({ ...options, scenarioKind: "open-only" });
+  const large = createSixHandedPracticeScenario({ ...options, scenarioKind: "large-open" });
+  const openingRange = (spot) => spot.opponents.find(({ id }) => id === spot.openerId).range;
+  assert.equal(large.openAmount, 18);
+  assert.equal(large.callerCount, 0);
+  assert.match(large.spotLabel, /oversized open/);
+  assert.ok(openingRange(large).length < openingRange(normal).length);
+  assert.ok(openingRange(large).every(({ classLabel }) => ["AA", "KK", "QQ", "JJ", "AKs", "AKo", "AQs"].includes(classLabel)));
 });

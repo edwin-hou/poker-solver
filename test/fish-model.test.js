@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  comboClass,
   createFishRange,
   filterFishRange,
   fishActionForCombo,
@@ -662,4 +663,47 @@ test("range summaries report literal combo counts and hand-type buckets", () => 
   assert.ok(summary.classCount > 0 && summary.classCount <= 169);
   assert.ok(summary.byClass.AA?.count > 0);
   assert.ok(summary.byClass.AA?.buckets.medium > 0);
+});
+
+test("player reads change literal response ranges on the same public line", () => {
+  const combo = (cards) => {
+    const parsed = parseCards(cards, { exact: 2 });
+    return { cards: parsed, classLabel: comboClass(...parsed) };
+  };
+  const flop = parseCards("Ks 7c 2h", { exact: 3 });
+  const set = combo("7d 7h");
+  const flopBet = { type: "postflop-vs-bet", board: flop, betFraction: 0.5, headsUp: true };
+  assert.equal(fishDecisionForCombo(set, { ...flopBet, profile: "fast-value" }).action, "raise");
+  assert.equal(fishDecisionForCombo(set, { ...flopBet, profile: "trapper" }).action, "call");
+  assert.throws(() => observeFishAction([set], { ...flopBet, profile: "fast-value" }, "call"), /No fish combos/);
+  assert.equal(observeFishAction([set], { ...flopBet, profile: "trapper" }, "call").length, 1);
+
+  const river = parseCards("Ks 9d 5s 3c 2h", { exact: 5 });
+  const topPair = combo("Kh Qd");
+  const riverBet = { type: "postflop-vs-bet", board: river, betFraction: 1, headsUp: true };
+  assert.equal(fishDecisionForCombo(topPair, { ...riverBet, profile: "sticky" }).action, "call");
+  assert.equal(fishDecisionForCombo(topPair, { ...riverBet, profile: "tight" }).action, "fold");
+});
+
+test("small heads-up leads and aggressive turn and river exceptions depend on the preceding line", () => {
+  const combo = (cards) => {
+    const parsed = parseCards(cards, { exact: 2 });
+    return { cards: parsed, classLabel: comboClass(...parsed) };
+  };
+  const draw = combo("Qs Js");
+  const flop = parseCards("Ks 7s 2d", { exact: 3 });
+  const lead = { type: "postflop-first", board: flop, donk: true, profile: "aggressive", opponentCount: 1 };
+  assert.equal(fishDecisionForCombo(draw, { ...lead, preflopRaiseCount: 1 }).action, "bet");
+  assert.equal(fishDecisionForCombo(draw, { ...lead, preflopRaiseCount: 2 }).action, "check");
+  assert.equal(fishDecisionForCombo(draw, { ...lead, opponentCount: 2 }).action, "check");
+
+  const turn = parseCards("Kh 7s 2d 9s", { exact: 4 });
+  const turnBet = { type: "postflop-vs-bet", board: turn, betFraction: 0.5, previousFishAction: "check" };
+  assert.equal(fishDecisionForCombo(draw, { ...turnBet, profile: "aggressive" }).intent, "semi-bluff");
+  assert.equal(fishDecisionForCombo(draw, { ...turnBet, profile: "fast-value" }).action, "call");
+
+  const river = parseCards("Ks 7s 2d 9c 3h", { exact: 5 });
+  const riverLead = { ...lead, board: river, preflopRaiseCount: 1 };
+  assert.equal(fishDecisionForCombo(draw, riverLead).action, "check");
+  assert.equal(fishDecisionForCombo(draw, { ...riverLead, heroCheckedBackPreviousStreet: true }).intent, "bluff");
 });

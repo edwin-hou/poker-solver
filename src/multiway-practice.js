@@ -427,7 +427,7 @@ function limpedHeroPlan({ heroPosition, bigBlind, limperCount = 1 }) {
   };
 }
 
-function raisedHeroPlan({ heroPosition, bigBlind, callerCount = 1 }) {
+function raisedHeroPlan({ heroPosition, bigBlind, callerCount = 1, oversizedOpen = false }) {
   const heroSeat = seatForPosition(heroPosition);
   const earlierSeats = SIX_HANDED_SEATS.slice(0, heroSeat.order);
   const opener = callerCount === 0 ? earlierSeats.at(-1)
@@ -435,9 +435,9 @@ function raisedHeroPlan({ heroPosition, bigBlind, callerCount = 1 }) {
   const callers = callerCount === 0 ? []
     : earlierSeats.filter((seat) => seat.order > opener.order).slice(-callerCount);
   const callerIds = new Set(callers.map((seat) => seat.id));
-  const openAmount = 12;
+  const openAmount = oversizedOpen ? 6 * bigBlind : 12;
   const openBb = openAmount / bigBlind;
-  const smallTarget = 36 + callerCount * openAmount;
+  const smallTarget = (3 + callerCount) * openAmount;
   const largeTarget = smallTarget + openAmount;
   const plans = new Map();
   let coldCallerCount = 0;
@@ -453,7 +453,7 @@ function raisedHeroPlan({ heroPosition, bigBlind, callerCount = 1 }) {
           priorAction: ["sb", "bb"].includes(seat.id) ? "blind" : "none",
           coldCallerCount,
         })
-        : unopenedContext(seat.position, openBb);
+        : unopenedContext(seat.position);
     plans.set(seat.id, {
       action,
       context,
@@ -517,10 +517,11 @@ function raisedHeroPlan({ heroPosition, bigBlind, callerCount = 1 }) {
     limperCount: 0,
     callerCount,
     openAmount,
+    oversizedOpen,
     openerId: opener.id,
     smallTarget,
     largeTarget,
-    spotLabel: `${heroPosition} facing ${opener.position} raise${callerCount ? ` + ${callerCount} caller${callerCount === 1 ? "" : "s"}` : ""}`,
+    spotLabel: `${heroPosition} facing ${opener.position} ${oversizedOpen ? "oversized open" : "raise"}${callerCount ? ` + ${callerCount} caller${callerCount === 1 ? "" : "s"}` : ""}`,
   };
 }
 
@@ -542,7 +543,7 @@ export function practiceScenarioKinds(heroPosition) {
     ...(heroPosition !== "BB" ? ["unopened"] : []),
     ...(order > 0 && heroPosition !== "BB" ? ["limped"] : []),
     ...(order > 1 && heroPosition !== "BB" ? ["overlimped"] : []),
-    ...(order > 0 ? ["open-only"] : []),
+    ...(order > 0 ? ["open-only", "large-open"] : []),
     ...(order > 1 ? ["raised", "threebet"] : []),
     ...(order > 2 ? ["multi-caller"] : []),
   ];
@@ -560,6 +561,7 @@ function planForHeroPosition({ heroPosition, bigBlind, random, scenarioKind }) {
   }
   if (kind === "threebet") return threeBetPlan(settings);
   if (kind === "raised" && heroPosition === "BTN") return raisedPlan(settings);
+  if (kind === "large-open") return raisedHeroPlan({ ...settings, callerCount: 0, oversizedOpen: true });
   const callerCount = { "open-only": 0, raised: 1, "multi-caller": 2 }[kind];
   return raisedHeroPlan({ ...settings, callerCount });
 }

@@ -28,7 +28,8 @@ import {
   createSixHandedPracticeScenario,
   practiceScenarioKinds,
 } from "../src/multiway-practice.js?v=preflop-lines-v19";
-import { describeTrainerActions } from "../src/trainer-actions.js";
+import { describeTrainerActions, trainerPostflopContext } from "../src/trainer-actions.js";
+import { FISH_PROFILES } from "../src/fish-model.js";
 import {
   POSTFLOP_BET_SIZES,
   POSTFLOP_RAISE_SIZES,
@@ -386,24 +387,7 @@ function observeOpponent(opponent, context, action, text) {
 }
 
 function opponentPostflopContext(opponent, type, extra = {}) {
-  const line = opponent.postflopLine ?? [];
-  const previousStreetEntry = [...line].reverse().find((entry) => entry.street !== state.street) ?? null;
-  const aggressiveStreets = new Set(line
-    .filter((entry) => entry.street !== state.street && ["bet", "raise"].includes(entry.action))
-    .map((entry) => entry.street));
-  const opponentCount = activeOpponents().length;
-  return {
-    type,
-    board: state.board,
-    opponentCount,
-    headsUp: opponentCount === 1,
-    wasPreflopAggressor: [state.openerId, state.threeBettorId].includes(opponent.id),
-    previousFishAction: previousStreetEntry?.action ?? null,
-    barrelCount: aggressiveStreets.size,
-    spr: opponent.stack / Math.max(1, state.pot),
-    passiveRiverStab: state.street === "river" && aggressiveStreets.size === 0,
-    ...extra,
-  };
+  return trainerPostflopContext(state, opponent, type, extra);
 }
 
 function startNewHand() {
@@ -411,7 +395,7 @@ function startNewHand() {
   nextHeroPositionIndex += 1;
   const kinds = practiceScenarioKinds(heroPosition);
   const scenarioKind = kinds[Math.floor(Math.random() * kinds.length)];
-  const lookupKind = ["open-only", "multi-caller"].includes(scenarioKind) ? "raised" : scenarioKind;
+  const lookupKind = ["open-only", "large-open", "multi-caller"].includes(scenarioKind) ? "raised" : scenarioKind;
   const heroCards = randomTrainerHeroCards(lookupKind, heroPosition);
   const scenario = createSixHandedPracticeScenario({ heroCards, scenarioKind, heroPosition });
   const hiddenCards = scenario.opponents.flatMap((opponent) => opponent.combo.cards);
@@ -431,6 +415,7 @@ function startNewHand() {
     heroId: scenario.heroId,
     spotLabel: scenario.spotLabel,
     openAmount: scenario.openAmount,
+    oversizedOpen: scenario.oversizedOpen ?? false,
     openerId: scenario.openerId,
     threeBetAmount: scenario.threeBetAmount ?? 0,
     threeBettorId: scenario.threeBettorId ?? null,
@@ -441,7 +426,12 @@ function startNewHand() {
     heroStatus: "Decision pending",
     revealFish: false,
   };
-  for (const opponent of state.opponents) opponent.postflopLine = [];
+  const profiles = Object.keys(FISH_PROFILES);
+  const profileOffset = (nextHeroPositionIndex - 1) % profiles.length;
+  state.opponents.forEach((opponent, index) => {
+    opponent.profile = profiles[(index + profileOffset) % profiles.length];
+    opponent.postflopLine = [];
+  });
   tree = createTrainerTree();
   currentNodeId = null;
   pendingBranch = null;
@@ -575,11 +565,18 @@ function buildFacingOpenDecision() {
     openSize: state.openAmount / 3,
   }, classLabel);
   const [foldFrequency, callFrequency, threeBetFrequency] = lookup.strategy;
-  const baselineContinues = callFrequency + threeBetFrequency > foldFrequency;
-  const valueSqueeze = ["AA", "KK", "QQ", "AKs", "AKo"].includes(classLabel);
+  const baselineContinues = state.oversizedOpen
+    ? ["QQ", "JJ", "AKs", "AKo"].includes(classLabel)
+    : callFrequency + threeBetFrequency > foldFrequency;
+  const valueSqueeze = (state.oversizedOpen ? ["AA", "KK"] : ["AA", "KK", "QQ", "AKs", "AKo"]).includes(classLabel);
   const recommended = valueSqueeze ? "squeezeSmall" : baselineContinues ? "callOpen" : "fold";
   const acceptable = valueSqueeze && ["AA", "KK"].includes(classLabel) ? ["squeezeLarge"] : [];
-  const reason = recommended === "fold"
+  const oversizedReason = recommended === "fold"
+    ? "The oversized open represents a narrower value range. Fold this marginal continue."
+    : recommended === "callOpen"
+      ? "The opener's oversized range is premium-heavy. Calling preserves the opener's wider value hands."
+      : "The oversized open represents a strong range that can pay off a premium reraise.";
+  const reason = state.oversizedOpen ? oversizedReason : recommended === "fold"
     ? `${classLabel} folds most often in the 150bb ${lookup.nodeLabel} baseline (${Math.round(foldFrequency * 100)}% fold). The price and position do not rescue a hand with poor domination or realization.`
     : recommended === "callOpen"
       ? `${classLabel} continues in the 150bb ${lookup.nodeLabel} baseline. Against this fish's obvious-value opening range, the exploit estimate moves non-premium continues into the call bucket instead of recommending a light ${raiseName}.`
@@ -587,11 +584,16 @@ function buildFacingOpenDecision() {
   return {
     type: "preflop-facing-open",
     title: `You look down at ${classLabel} in the ${state.heroPosition}. What is your plan?`,
-    copy: `${opener.position} raised to ${formatMoney(state.openAmount)}${callers}. Any seats still waiting act after you.`,
+    copy: `${opener.position} raised to ${formatMoney(state.openAmount)}${callers}. ${state.oversizedOpen ? "This above-standard size is a strength cue in this drill." : "Seats still waiting act after you."}`,
     recommended,
     acceptable,
     reason,
-    choiceReasons: {
+    choiceReasons: state.oversizedOpen ? {
+      fold: recommended === "fold" ? oversizedReason : "This hand can continue against the narrow opening range.",
+      callOpen: recommended === "callOpen" ? oversizedReason : "The oversized range changes which hands can profitably call.",
+      squeezeSmall: recommended === "squeezeSmall" ? oversizedReason : "A light reraise faces a range that already starts strong.",
+      squeezeLarge: valueSqueeze ? oversizedReason : "A larger reraise concentrates the opener further toward premiums.",
+    } : {
       fold: recommended === "fold"
         ? `Correct. ${classLabel} does not clear the 150bb positional continuation baseline, and the hand has poor equity realization in this spot.`
         : `This overfolds. ${classLabel} has enough 150bb positional value to continue against the modeled opening range.`,
@@ -714,10 +716,12 @@ function buildAfterCheckDecision() {
   const allInFraction = state.heroStack / Math.max(1, state.pot);
   const betSizes = availablePostflopBetSizes(state.pot, state.heroStack);
   const checkedCount = opponentsBeforeHeroPostflop().length;
+  const live = activeOpponents();
   const plan = recommendHeroPostflopPlan({
     heroCards: state.heroCards,
     board: state.board,
-    opponentRanges: activeOpponents().map((opponent) => opponent.range),
+    opponentRanges: live.map((opponent) => opponent.range),
+    opponentContexts: live.map((opponent) => opponentPostflopContext(opponent, "postflop-vs-bet")),
     showdownEquity: equity,
     allInFraction,
   });
@@ -833,8 +837,9 @@ function buildVsFishBetDecision(amountToCall, bettorId, betContext) {
   ]));
   const shoveIsDefensible = recommended === "raise" && state.heroStack <= state.pot * 1.5;
   const lineLabel = aggressiveAction === "raise"
-    ? "multiway raise"
-    : multiway ? "multiway lead" : "heads-up donk";
+    ? "raise"
+    : betContext.donk ? (multiway ? "multiway donk" : "heads-up donk")
+      : betContext.checkedTo ? "bet after a check" : "lead";
   const reason = `${bettor.position}'s ${lineLabel} contains about ${Math.round(bluffShare * 100)}% bluffs or semi-bluffs by exact combo count. Your ${Math.round(equity * 100)}% range equity is compared with ${Math.round(potOdds * 100)}% pot odds and a ${multiway ? "tighter multiway" : "wider heads-up"} continuing threshold.`;
   return {
     type: "postflop-vs-fish-bet",
@@ -870,8 +875,8 @@ function buildVsFishBetDecision(amountToCall, bettorId, betContext) {
         : "The larger raise magnifies the reverse-value problem: worse hands disappear while the fish's strongest continues remain.",
     },
     basis: {
-      title: "Exact binary betting range + line-aware population prior",
-      copy: `The bettor's threaded range contains ${bluffCombos} bluff/semi-bluff combos out of ${bettor.range.length}. Heads-up donks are allowed more bluffs; multiway donks stay strongly value-weighted.`,
+      title: "Exact betting range for this player and line",
+      copy: `The bettor's threaded range contains ${bluffCombos} bluff/semi-bluff combos out of ${bettor.range.length}. The selected read, pot type, and previous actions determine which combos take this line.`,
     },
     raiseTargets,
     allInAcceptable: shoveIsDefensible,
@@ -1076,10 +1081,11 @@ function applyHeroChoice(decision, choice) {
     }
     const raiseTarget = decision.raiseTargets?.[choice];
     if (!Number.isFinite(raiseTarget)) throw new Error(`Unknown postflop raise size: ${choice}`);
+    const raiseFraction = (raiseTarget - state.heroCommitted) / Math.max(1, state.pot);
     commitTo("hero", raiseTarget);
     addAction("Hero", `raises to ${formatMoney(raiseTarget)}`, "raise");
     state.heroStatus = `Raised to ${formatMoney(raiseTarget)}`;
-    opponentsRespondToHeroRaise(raiseTarget);
+    opponentsRespondToHeroRaise(raiseTarget, raiseFraction);
     return;
   }
 
@@ -1135,17 +1141,7 @@ function allInResponseContext(decision, opponent, target, potBefore, heroCommitt
     };
   }
   const wager = Math.max(0, target - heroCommittedBefore);
-  const previousStreetEntry = [...(opponent.postflopLine ?? [])]
-    .reverse()
-    .find((entry) => entry.street !== state.street) ?? null;
-  const base = {
-    board: state.board,
-    opponentCount: activeOpponents().length,
-    headsUp: activeOpponents().length === 1,
-    previousFishAction: previousStreetEntry?.action ?? null,
-    wasPreflopAggressor: [state.openerId, state.threeBettorId].includes(opponent.id),
-    allIn: true,
-  };
+  const base = opponentPostflopContext(opponent, "postflop-vs-bet", { allIn: true });
   if (decision.type === "postflop-after-checks") {
     return {
       ...base,
@@ -1378,11 +1374,7 @@ function startMultiwayStreet() {
 
   for (const opponent of opponentsBeforeHeroPostflop()) {
     if (!aggressor) {
-      const context = opponentPostflopContext(opponent, "postflop-multiway-first", {
-        inPosition: false,
-        checkedTo: false,
-        donk: true,
-      });
+      const context = opponentPostflopContext(opponent, "postflop-first", { checkedTo: false });
       const decision = fishDecisionForCombo(opponent.combo, context);
       observeOpponent(opponent, context, decision.action, `${streetLabel(state.street)}: ${opponent.position} ${decision.action}s before the ${state.heroPosition} acts.`);
       if (decision.action === "check") {
@@ -1484,11 +1476,7 @@ function opponentsActAfterHeroCheck() {
 
   for (const opponent of opponentsAfterHeroPostflop()) {
     if (!aggressor) {
-      const context = opponentPostflopContext(opponent, "postflop-multiway-first", {
-        inPosition: true,
-        checkedTo: true,
-        donk: false,
-      });
+      const context = opponentPostflopContext(opponent, "postflop-first", { checkedTo: true, donk: false });
       const decision = fishDecisionForCombo(opponent.combo, context);
       observeOpponent(opponent, context, decision.action, `${streetLabel(state.street)}: ${opponent.position} ${decision.action}s after the ${state.heroPosition} checks.`);
       if (decision.action === "check") {
@@ -1584,10 +1572,10 @@ function settleOpponentsFacingRaise(raiserId) {
   }
 }
 
-function opponentsRespondToHeroRaise(target) {
+function opponentsRespondToHeroRaise(target, raiseFraction) {
   for (const opponent of opponentsInPostflopOrder()) {
     const context = opponentPostflopContext(opponent, "postflop-vs-raise", {
-      raiseFraction: Math.max(0.15, target / Math.max(1, state.pot - state.heroCommitted)),
+      raiseFraction,
       raiserPosition: state.heroPosition,
     });
     const action = sampleFishAction(opponent.combo, context);
@@ -1737,19 +1725,8 @@ function fishResponseScenarios(moment, opponent) {
   if (moment.kind !== "decision") return [];
   const optionLabel = (choiceId) =>
     moment.decision.options.find((option) => option.id === choiceId)?.label ?? choiceId;
-  const liveCount = moment.opponents.filter((entry) => !entry.folded).length;
-  const previousStreetEntry = [...(opponent.postflopLine ?? [])]
-    .reverse()
-    .find((entry) => entry.street !== moment.street) ?? null;
-  const postflopContext = (type, extra = {}) => ({
-    type,
-    board: moment.board,
-    opponentCount: liveCount,
-    headsUp: liveCount === 1,
-    previousFishAction: previousStreetEntry?.action ?? null,
-    wasPreflopAggressor: [moment.openerId, moment.threeBettorId].includes(opponent.id),
-    ...extra,
-  });
+
+  const postflopContext = (type, extra) => trainerPostflopContext(moment, opponent, type, extra);
 
   if (moment.decision.type === "preflop-isolate" && !opponent.folded) {
     const contextFor = (target) => ({
@@ -1850,7 +1827,14 @@ function fishResponseScenarios(moment, opponent) {
   }
 
   if (moment.decision.type === "postflop-after-checks" && !opponent.folded) {
+    const actsAfterCheck = opponentsAfterHeroPostflop(moment).some((seat) => seat.id === opponent.id);
     return [
+      ...(actsAfterCheck ? [{
+        choiceId: "check",
+        label: optionLabel("check"),
+        context: postflopContext("postflop-first", { checkedTo: true, donk: false }),
+        actions: ["check", "bet"],
+      }] : []),
       ...(moment.decision.betSizes ?? POSTFLOP_BET_SIZES).map((size) => ({
         choiceId: size.id,
         label: optionLabel(size.id),
@@ -2110,7 +2094,8 @@ function renderRange(moment) {
   const summary = summarizeFishRange(displayedRange, moment.board);
   const flatClasses = HAND_CLASSES.flat();
   elements.rangeTitle.textContent = displayed.title;
-  elements.rangeCopy.textContent = displayed.copy;
+  const profile = FISH_PROFILES[opponent.profile];
+  elements.rangeCopy.textContent = `${profile.label}. ${profile.read} ${displayed.copy}`;
 
   elements.rangeGrid.innerHTML = flatClasses
     .map((label) => {
@@ -2180,6 +2165,7 @@ function renderCards(moment, actions) {
       ? opponent.combo.cards.map((card) => cardToHtml(card)).join("")
       : `<span class="card-back">?</span><span class="card-back">?</span>`;
     const cardLabel = opponent.combo ? `${opponent.position} cards ${opponent.combo.display}` : `${opponent.position} cards hidden`;
+    const profile = FISH_PROFILES[opponent.profile];
     const line = actions.filter((entry) => entry.actor === opponent.position);
     const waiting = moment.kind === "decision" && !opponent.folded
       && line.every((entry) => entry.street !== moment.street);
@@ -2192,6 +2178,7 @@ function renderCards(moment, actions) {
     return `<div class="seat opponent-seat${opponent.folded ? " folded" : ""}" data-opponent-seat="${opponent.id}">
       <div class="seat-label"><strong>${opponent.position}</strong><span>${formatMoney(opponent.stack)}</span></div>
       <div class="card-row compact-cards" aria-label="${cardLabel}">${cards}</div>
+      <div class="seat-profile" title="${escapeHtml(profile.read)}">${escapeHtml(profile.label)}</div>
       ${history}${pending}
       <button type="button" class="seat-range-button" data-reveal-opponent-range="${opponent.id}" aria-label="Reveal ${opponent.position} range">Reveal range</button>
     </div>`;

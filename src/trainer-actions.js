@@ -50,3 +50,44 @@ export function describeTrainerActions(actions, { heroPosition, forcedBets }) {
     return { ...entry, facing, paid };
   });
 }
+
+const POSTFLOP_ORDER = ["SB", "BB", "UTG", "HJ", "CO", "BTN"];
+
+/** Reuse the public hand state for play, range previews, and coaching. */
+export function trainerPostflopContext(source, opponent, type, extra = {}) {
+  const live = source.opponents.filter((seat) => !seat.folded);
+  const actions = source.actions;
+  const line = opponent.postflopLine ?? [];
+  const prior = line.findLast((entry) => entry.street !== source.street);
+  const earlierAggression = new Set(line.filter((entry) =>
+    entry.street !== source.street && (entry.action === "bet" || entry.action === "raise"),
+  ).map((entry) => entry.street));
+  const preflopRaises = actions.filter((entry) => entry.street === "preflop" && entry.kind === "raise");
+  const previousStreet = ["preflop", "flop", "turn"][["flop", "turn", "river"].indexOf(source.street)];
+  const previousAction = actions.findLast((entry) => entry.street === previousStreet && entry.kind);
+  const lastAggressor = source.street === "flop" ? preflopRaises.at(-1)?.actor
+    : actions.findLast((entry) => entry.street === previousStreet && ["bet", "raise"].includes(entry.kind))?.actor;
+  const positionOrder = POSTFLOP_ORDER.indexOf(opponent.position);
+  const inPosition = [source.heroPosition, ...live.map((seat) => seat.position)]
+    .every((position) => POSTFLOP_ORDER.indexOf(position) <= positionOrder);
+  const aggressorBehind = [source.heroPosition, ...live.map((seat) => seat.position)]
+    .some((position) => POSTFLOP_ORDER.indexOf(position) > positionOrder
+      && (lastAggressor === position || (lastAggressor === "Hero" && position === source.heroPosition)));
+  return {
+    type,
+    board: source.board,
+    profile: opponent.profile,
+    opponentCount: live.length,
+    headsUp: live.length === 1,
+    inPosition,
+    donk: aggressorBehind,
+    preflopRaiseCount: preflopRaises.length,
+    wasPreflopAggressor: preflopRaises.at(-1)?.actor === opponent.position,
+    previousFishAction: prior?.action ?? null,
+    barrelCount: earlierAggression.size,
+    spr: Math.min(opponent.stack, source.heroStack) / Math.max(1, source.pot),
+    passiveRiverStab: source.street === "river" && earlierAggression.size === 0,
+    heroCheckedBackPreviousStreet: previousAction?.actor === "Hero" && previousAction.kind === "check",
+    ...extra,
+  };
+}
