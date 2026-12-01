@@ -24,8 +24,11 @@ import {
 import { recommendHeroPostflopPlan } from "../src/hero-exploit.js?v=bet-amounts-overbet-v17";
 import {
   HERO_POSITIONS,
+  PRACTICE_FORCED_BETS,
   createSixHandedPracticeScenario,
-} from "../src/multiway-practice.js?v=hero-all-positions-v18";
+  practiceScenarioKinds,
+} from "../src/multiway-practice.js?v=preflop-lines-v19";
+import { describeTrainerActions } from "../src/trainer-actions.js";
 import {
   POSTFLOP_BET_SIZES,
   POSTFLOP_RAISE_SIZES,
@@ -169,7 +172,7 @@ function randomTrainerHeroCards(scenarioKind, heroPosition) {
   for (let attempt = 0; attempt < 30; attempt += 1) {
     const classLabel = comboClass(cards[0], cards[1]);
     const villainPosition = scenarioKind === "threebet"
-      ? "CO"
+      ? (heroPosition === "CO" ? "HJ" : "CO")
       : heroPosition === "BB"
         ? "BTN"
         : heroPosition === "BTN"
@@ -339,8 +342,11 @@ function snapshotMoment({ kind = "decision", title, copy, decision = null, kicke
   return moment;
 }
 
-function addAction(actor, text) {
-  state.actions.push({ street: state.street, actor, text });
+function addAction(actor, text, kind) {
+  const committed = actor === "Hero"
+    ? state.heroCommitted
+    : state.opponents.find((opponent) => opponent.position === actor)?.committed;
+  state.actions.push({ street: state.street, actor, text, kind, committed });
 }
 
 function addRangeEvent(opponent, text) {
@@ -403,15 +409,10 @@ function opponentPostflopContext(opponent, type, extra = {}) {
 function startNewHand() {
   const heroPosition = HERO_POSITIONS[nextHeroPositionIndex % HERO_POSITIONS.length];
   nextHeroPositionIndex += 1;
-  const scenarioRoll = Math.random();
-  const scenarioKind = heroPosition === "UTG"
-    ? "unopened"
-    : heroPosition === "HJ"
-      ? "limped"
-      : heroPosition === "BTN"
-        ? (scenarioRoll < 0.35 ? "limped" : scenarioRoll < 0.78 ? "raised" : "threebet")
-        : "raised";
-  const heroCards = randomTrainerHeroCards(scenarioKind, heroPosition);
+  const kinds = practiceScenarioKinds(heroPosition);
+  const scenarioKind = kinds[Math.floor(Math.random() * kinds.length)];
+  const lookupKind = ["open-only", "multi-caller"].includes(scenarioKind) ? "raised" : scenarioKind;
+  const heroCards = randomTrainerHeroCards(lookupKind, heroPosition);
   const scenario = createSixHandedPracticeScenario({ heroCards, scenarioKind, heroPosition });
   const hiddenCards = scenario.opponents.flatMap((opponent) => opponent.combo.cards);
   const runout = dealPracticeRunout(heroCards, hiddenCards);
@@ -523,7 +524,7 @@ function buildPreflopOpenDecision() {
     type: "preflop-isolate",
     title: `You look down at ${classLabel} in the ${state.heroPosition}. ${isUnopened ? "Open the action?" : "Isolate the limpers?"}`,
     copy: isUnopened
-      ? "Action starts with you. The five later seats retain independent recreational-player ranges and will respond to the size you choose."
+      ? "You are first to enter. Each seat still in the hand responds to your size in preflop order."
       : `${state.limperCount} loose-passive player${state.limperCount === 1 ? " has" : "s have"} limped. Every remaining seat will respond in its real preflop order.`,
     recommended,
     acceptable,
@@ -560,6 +561,11 @@ function buildPreflopOpenDecision() {
 
 function buildFacingOpenDecision() {
   const opener = opponentById(state.openerId);
+  const raiseName = state.callerCount ? "squeeze" : "3-bet";
+  const raiseLabel = state.callerCount ? "Squeeze" : "3-bet";
+  const callers = state.callerCount
+    ? ` and ${state.callerCount} player${state.callerCount === 1 ? "" : "s"} called`
+    : " with no callers";
   const classLabel = comboClass(state.heroCards[0], state.heroCards[1]);
   const lookup = preflopLookupStrategyForClass({
     preflopSpot: "vs-open",
@@ -574,33 +580,33 @@ function buildFacingOpenDecision() {
   const recommended = valueSqueeze ? "squeezeSmall" : baselineContinues ? "callOpen" : "fold";
   const acceptable = valueSqueeze && ["AA", "KK"].includes(classLabel) ? ["squeezeLarge"] : [];
   const reason = recommended === "fold"
-    ? `${classLabel} folds most often in the 150bb ${lookup.nodeLabel} baseline (${Math.round(foldFrequency * 100)}% fold). The extra caller improves the price but does not rescue a hand with poor domination or realization.`
+    ? `${classLabel} folds most often in the 150bb ${lookup.nodeLabel} baseline (${Math.round(foldFrequency * 100)}% fold). The price and position do not rescue a hand with poor domination or realization.`
     : recommended === "callOpen"
-      ? `${classLabel} continues in the 150bb ${lookup.nodeLabel} baseline. Against this fish's obvious-value opening range, the exploit estimate moves non-premium continues into the call bucket rather than inventing a light squeeze.`
-      : `${classLabel} is strong enough to squeeze for value against the fish opener and wide cold caller. ${formatMoney(state.smallTarget)} keeps worse hands in while charging both ranges.`;
+      ? `${classLabel} continues in the 150bb ${lookup.nodeLabel} baseline. Against this fish's obvious-value opening range, the exploit estimate moves non-premium continues into the call bucket instead of recommending a light ${raiseName}.`
+      : `${classLabel} is strong enough to ${raiseName} for value. ${formatMoney(state.smallTarget)} charges the opener and any callers while keeping worse hands in.`;
   return {
     type: "preflop-facing-open",
     title: `You look down at ${classLabel} in the ${state.heroPosition}. What is your plan?`,
-    copy: `${opener.position} raised to ${formatMoney(state.openAmount)} and ${state.callerCount} player${state.callerCount === 1 ? "" : "s"} called. Seats after ${state.heroPosition} remain live when the action has not reached them yet.`,
+    copy: `${opener.position} raised to ${formatMoney(state.openAmount)}${callers}. Any seats still waiting act after you.`,
     recommended,
     acceptable,
     reason,
     choiceReasons: {
       fold: recommended === "fold"
-        ? `Correct. ${classLabel} does not clear the 150bb positional continuation baseline, and a cold caller plus live blinds make its equity harder—not easier—to realize.`
-        : `This overfolds. ${classLabel} has enough 150bb positional value to continue against the modeled opener and the caller's much wider range.`,
+        ? `Correct. ${classLabel} does not clear the 150bb positional continuation baseline, and the hand has poor equity realization in this spot.`
+        : `This overfolds. ${classLabel} has enough 150bb positional value to continue against the modeled opening range.`,
       callOpen: recommended === "callOpen"
         ? `Correct. Calling keeps the fish's dominated and speculative hands in and avoids isolating yourself against the opener's premium-heavy continuing range. Your exact position is already reflected in the 150bb baseline.`
         : recommended === "fold"
-          ? `This is too loose. The price looks attractive, but ${classLabel} is dominated too often and must realize equity through several players.`
-          : `This is playable but too passive for a premium. You miss value from the wide cold caller and let both blinds enter cheaply.`,
+          ? `This is too loose. The price looks attractive, but ${classLabel} is dominated too often and has poor equity realization in this spot.`
+          : `This is playable but too passive for a premium. You miss value against the opener and any live callers.`,
       squeezeSmall: recommended === "squeezeSmall"
-        ? `Correct. This is a value squeeze—not a balance play. ${classLabel} can be called by enough worse hands, and ${formatMoney(state.smallTarget)} collects dead money without forcing the fish into only its strongest continues.`
+        ? `Correct. This is a value ${raiseName}. ${classLabel} can be called by enough worse hands, and ${formatMoney(state.smallTarget)} collects dead money without forcing the fish into only its strongest continues.`
         : recommended === "fold"
-          ? `This is an unsupported bluff. The modeled fish calls reraises too often with pairs and broadways, so a hand that cannot even profitably call should not squeeze.`
-          : `This is too aggressive against an opener whose raises are already value-heavy. Calling preserves weaker hands; squeezing makes the continuing range stronger.`,
+          ? `This is an unsupported bluff. The modeled fish calls reraises too often with pairs and broadways, so a hand that cannot even profitably call should not ${raiseName}.`
+          : `This is too aggressive against an opener whose raises are already value-heavy. Calling preserves weaker hands; reraising makes the continuing range stronger.`,
       squeezeLarge: recommended === "squeezeSmall" && acceptable.includes("squeezeLarge")
-        ? `Defensible with the very top of range, especially if the pool ignores sizing. It wins more preflop but also folds out dominated hands that the smaller squeeze keeps.`
+        ? `Defensible with the very top of range, especially if the pool ignores sizing. It wins more preflop but also folds out dominated hands that the smaller ${raiseName} keeps.`
         : `This size needs a much more polarized, value-dense hand than ${classLabel}. Against sticky fish it risks more while getting action from the strongest part of their range.`,
     },
     basis: {
@@ -610,7 +616,7 @@ function buildFacingOpenDecision() {
     allInAcceptable: ["AA", "KK"].includes(classLabel),
     allInReason: ["AA", "KK"].includes(classLabel)
       ? `A 150bb shove is defensible as pure value because the fish can still stack off with enough premium hands, but the smaller squeeze is preferred: it keeps QQ/AK and weaker mistakes in more often.`
-      : `Jamming 150bb over one open and a call isolates ${classLabel} against the fish's narrowest stack-off range. The ordinary call or squeeze keeps dominated and speculative mistakes available without risking the full stack.`,
+      : `Jamming 150bb over this open isolates ${classLabel} against the fish's narrowest stack-off range. The ordinary call or ${raiseName} keeps dominated and speculative mistakes available without risking the full stack.`,
     openerId: state.openerId,
     openAmount: state.openAmount,
     smallTarget: state.smallTarget,
@@ -618,8 +624,8 @@ function buildFacingOpenDecision() {
     options: [
       { id: "fold", label: "Fold", detail: "Leave the raised pot" },
       { id: "callOpen", label: `Call to ${formatMoney(state.openAmount)}`, detail: "Take the positional price" },
-      { id: "squeezeSmall", label: `Squeeze to ${formatMoney(state.smallTarget)}`, detail: "Baseline squeeze size" },
-      { id: "squeezeLarge", label: `Squeeze to ${formatMoney(state.largeTarget)}`, detail: "Higher-pressure exploit size" },
+      { id: "squeezeSmall", label: `${raiseLabel} to ${formatMoney(state.smallTarget)}`, detail: "Baseline re-raise size" },
+      { id: "squeezeLarge", label: `${raiseLabel} to ${formatMoney(state.largeTarget)}`, detail: "Higher-pressure exploit size" },
     ],
   };
 }
@@ -644,11 +650,11 @@ function buildFacingThreeBetDecision() {
     ? `${classLabel} folds against this value-heavy but position-aware fish 3-bet range. Even if the 150bb baseline sometimes continues, a recreational player's reraise plus the original opener behind removes the weakest cold calls.`
     : recommended === "callThreeBet"
       ? `${classLabel} has enough equity and 150bb implied value to continue against a reraise range that widens with position and dead money. Calling keeps in hands such as JJ/AQ while avoiding an overplayed 4-bet.`
-      : `${classLabel} is strong enough to 4-bet for value against the modeled HJ/CO response to an UTG open. ${formatMoney(state.smallTarget)} keeps worse continues available while preserving room at 150bb.`;
+      : `${classLabel} is strong enough to 4-bet for value against ${threeBettor.position}’s modeled response to the ${opener.position} open. ${formatMoney(state.smallTarget)} keeps worse continues available while preserving room at 150bb.`;
   return {
     type: "preflop-facing-threebet",
     title: `You look down at ${classLabel} in the ${state.heroPosition}. Face the 3-bet?`,
-    copy: `${opener.position} opened to ${formatMoney(state.openAmount)} and ${threeBettor.position} 3-bet to ${formatMoney(state.threeBetAmount)}. The original raiser and both blinds are still live.`,
+    copy: `${opener.position} opened to ${formatMoney(state.openAmount)} and ${threeBettor.position} 3-bet to ${formatMoney(state.threeBetAmount)}. The original raiser still has to respond. Any seats still waiting act before the original raiser.`,
     recommended,
     acceptable,
     reason,
@@ -687,7 +693,7 @@ function buildFacingThreeBetDecision() {
     largeTarget: state.largeTarget,
     options: [
       { id: "fold", label: "Fold", detail: "Respect the early-position strength" },
-      { id: "callThreeBet", label: `Call ${formatMoney(state.threeBetAmount)}`, detail: "Cold-call in position" },
+      { id: "callThreeBet", label: `Call ${formatMoney(state.threeBetAmount)}`, detail: "Cold-call the 3-bet" },
       { id: "fourBetSmall", label: `4-bet to ${formatMoney(state.smallTarget)}`, detail: "Baseline pressure size" },
       { id: "fourBetLarge", label: `4-bet to ${formatMoney(state.largeTarget)}`, detail: "Larger exploit pressure size" },
     ],
@@ -966,14 +972,14 @@ function applyHeroChoice(decision, choice) {
 
   if (decision.type === "preflop-isolate") {
     if (choice === "fold") {
-      addAction("Hero", "folds preflop");
+      addAction("Hero", "folds preflop", "fold");
       state.heroStatus = "Folded";
       finishHand("You folded the isolation spot. Use the opponent tabs in Range Reveal to inspect every seat's exact preflop range.", false);
       return;
     }
     const target = choice === "isoLarge" ? state.largeTarget : state.smallTarget;
     commitTo("hero", target);
-    addAction("Hero", `isolates to ${formatMoney(target)}`);
+    addAction("Hero", `${state.limperCount ? "isolates" : "raises"} to ${formatMoney(target)}`, "raise");
     state.heroStatus = `Raised to ${formatMoney(target)}`;
     opponentsRespondToIsolation(target);
     return;
@@ -981,43 +987,43 @@ function applyHeroChoice(decision, choice) {
 
   if (decision.type === "preflop-facing-open") {
     if (choice === "fold") {
-      addAction("Hero", "folds facing the raise and caller");
+      addAction("Hero", "folds facing the open", "fold");
       state.heroStatus = "Folded";
       finishHand("You folded the raised pot. Reveal a range to inspect every seat's exact preflop action range.", false);
       return;
     }
     if (choice === "callOpen") {
       commitTo("hero", state.openAmount);
-      addAction("Hero", `calls to ${formatMoney(state.openAmount)} from the ${state.heroPosition}`);
+      addAction("Hero", `calls to ${formatMoney(state.openAmount)} from the ${state.heroPosition}`, "call");
       state.heroStatus = `Called ${formatMoney(state.openAmount)}`;
-      blindsRespondToOpen();
+      opponentsRespondAfterHeroCallsOpen();
       return;
     }
     const target = choice === "squeezeLarge" ? state.largeTarget : state.smallTarget;
     commitTo("hero", target);
-    addAction("Hero", `squeezes to ${formatMoney(target)}`);
-    state.heroStatus = `Squeezed to ${formatMoney(target)}`;
+    addAction("Hero", `${state.callerCount ? "squeezes" : "3-bets"} to ${formatMoney(target)}`, "raise");
+    state.heroStatus = `${state.callerCount ? "Squeezed" : "3-bet"} to ${formatMoney(target)}`;
     opponentsRespondToThreeBet(target);
     return;
   }
 
   if (decision.type === "preflop-facing-threebet") {
     if (choice === "fold") {
-      addAction("Hero", "folds facing the 3-bet");
+      addAction("Hero", "folds facing the 3-bet", "fold");
       state.heroStatus = "Folded";
       finishHand("You folded to the 3-bet. Reveal a range to inspect the opener's and 3-bettor's exact preflop ranges.", false);
       return;
     }
     if (choice === "callThreeBet") {
       commitTo("hero", state.threeBetAmount);
-      addAction("Hero", `cold-calls ${formatMoney(state.threeBetAmount)}`);
+      addAction("Hero", `cold-calls ${formatMoney(state.threeBetAmount)}`, "call");
       state.heroStatus = `Called ${formatMoney(state.threeBetAmount)}`;
       opponentsRespondAfterHeroCallsThreeBet();
       return;
     }
     const target = choice === "fourBetLarge" ? state.largeTarget : state.smallTarget;
     commitTo("hero", target);
-    addAction("Hero", `4-bets to ${formatMoney(target)}`);
+    addAction("Hero", `4-bets to ${formatMoney(target)}`, "raise");
     state.heroStatus = `4-bet to ${formatMoney(target)}`;
     opponentsRespondToFourBet(target);
     return;
@@ -1025,7 +1031,7 @@ function applyHeroChoice(decision, choice) {
 
   if (decision.type === "postflop-after-checks") {
     if (choice === "check") {
-      addAction("Hero", "checks");
+      addAction("Hero", "checks", "check");
       state.heroStatus = "Checked";
       opponentsActAfterHeroCheck();
       return;
@@ -1034,7 +1040,7 @@ function applyHeroChoice(decision, choice) {
     if (fraction === null) throw new Error(`Unknown postflop bet size: ${choice}`);
     const amount = postflopBetAmount(state.pot, fraction, state.heroStack);
     commit("hero", amount);
-    addAction("Hero", `bets ${formatMoney(amount)} (${Math.round(fraction * 100)}% pot)`);
+    addAction("Hero", `bets ${formatMoney(amount)} (${Math.round(fraction * 100)}% pot)`, "bet");
     state.heroStatus = `Bet ${formatMoney(amount)}`;
     opponentsRespondToBet(amount, fraction);
     return;
@@ -1043,14 +1049,14 @@ function applyHeroChoice(decision, choice) {
   if (decision.type === "postflop-vs-fish-bet") {
     const bettor = opponentById(decision.bettorId);
     if (choice === "fold") {
-      addAction("Hero", `folds to ${bettor.position}'s bet`);
+      addAction("Hero", `folds to ${bettor.position}'s bet`, "fold");
       state.heroStatus = "Folded to bet";
       finishHand(`You folded to ${bettor.position}'s line-aware betting range. Reveal it to separate the literal value, semi-bluff, and bluff combos.`, false);
       return;
     }
     if (choice === "call") {
       commitTo("hero", bettor.committed);
-      addAction("Hero", `calls ${formatMoney(decision.amountToCall)}`);
+      addAction("Hero", `calls ${formatMoney(decision.amountToCall)}`, "call");
       state.heroStatus = "Called bet";
       const followUpRaiserId = settleOpponentsAfterHeroCallsFishAggression(
         bettor.id,
@@ -1071,7 +1077,7 @@ function applyHeroChoice(decision, choice) {
     const raiseTarget = decision.raiseTargets?.[choice];
     if (!Number.isFinite(raiseTarget)) throw new Error(`Unknown postflop raise size: ${choice}`);
     commitTo("hero", raiseTarget);
-    addAction("Hero", `raises to ${formatMoney(raiseTarget)}`);
+    addAction("Hero", `raises to ${formatMoney(raiseTarget)}`, "raise");
     state.heroStatus = `Raised to ${formatMoney(raiseTarget)}`;
     opponentsRespondToHeroRaise(raiseTarget);
     return;
@@ -1080,13 +1086,13 @@ function applyHeroChoice(decision, choice) {
   if (decision.type === "postflop-vs-raise") {
     const raiser = opponentById(decision.raiserId);
     if (choice === "fold") {
-      addAction("Hero", `folds to ${raiser.position}'s raise`);
+      addAction("Hero", `folds to ${raiser.position}'s raise`, "fold");
       state.heroStatus = "Folded to raise";
       finishHand(`You folded to ${raiser.position}'s value-heavy raise. Each opponent's range remains available for review.`, false);
       return;
     }
     commitTo("hero", raiser.committed);
-    addAction("Hero", `calls ${formatMoney(decision.amountToCall)}`);
+    addAction("Hero", `calls ${formatMoney(decision.amountToCall)}`, "call");
     state.heroStatus = "Called raise";
     nextStreetOrShowdown();
   }
@@ -1168,11 +1174,12 @@ function applyHeroAllIn(decision) {
   const paid = commitTo("hero", target);
   addAction("Hero", isRaise
     ? `moves all in to ${formatMoney(target)}`
-    : `calls all in for ${formatMoney(paid)}`);
+    : `calls all in for ${formatMoney(paid)}`, isRaise ? "raise" : "call");
   state.heroStatus = isRaise ? `All in to ${formatMoney(target)}` : `Called all in ${formatMoney(paid)}`;
 
   if (isRaise) {
-    for (const opponent of opponentsInPostflopOrder()) {
+    const responseOrder = state.street === "preflop" ? opponentsInPreflopResponseOrder() : opponentsInPostflopOrder();
+    for (const opponent of responseOrder) {
       const context = allInResponseContext(decision, opponent, target, potBefore, heroCommittedBefore);
       const modeledAction = sampleFishAction(opponent.combo, context);
       const action = modeledAction === "fold" ? "fold" : "call";
@@ -1185,11 +1192,11 @@ function applyHeroAllIn(decision) {
       if (action === "fold") {
         opponent.folded = true;
         opponent.status = "Folded to all in";
-        addAction(opponent.position, "folds to the all in");
+        addAction(opponent.position, "folds to the all in", "fold");
       } else {
         commitTo(opponent.id, target);
         opponent.status = `Called all in to ${formatMoney(opponent.committed)}`;
-        addAction(opponent.position, `calls all in to ${formatMoney(opponent.committed)}`);
+        addAction(opponent.position, `calls all in to ${formatMoney(opponent.committed)}`, "call");
       }
     }
   }
@@ -1217,39 +1224,39 @@ function opponentsRespondToIsolation(openAmount) {
     if (action === "fold") {
       opponent.folded = true;
       opponent.status = "Folded to isolation raise";
-      addAction(opponent.position, `folds to ${formatMoney(openAmount)}`);
+      addAction(opponent.position, `folds to ${formatMoney(openAmount)}`, "fold");
     } else {
       commitTo(opponent.id, state.heroCommitted);
       opponent.status = `Called ${formatMoney(openAmount)}`;
-      addAction(opponent.position, `calls ${formatMoney(openAmount)}`);
+      addAction(opponent.position, `calls ${formatMoney(openAmount)}`, "call");
     }
   }
   advanceStreet();
 }
 
-function blindsRespondToOpen() {
+function opponentsRespondAfterHeroCallsOpen() {
   const opener = opponentById(state.openerId);
   const contextFor = (opponent) => ({
     type: "sixmax-vs-open",
     position: opponent.position,
     openerPosition: opener.position,
     openBb: state.openAmount / 3,
-    priorAction: "blind",
+    priorAction: preflopRoleFor(opponent),
     coldCallerCount: state.callerCount + 1,
   });
   for (const opponent of opponentsAfterHeroPreflop()) {
     const context = contextFor(opponent);
     const action = sampleFishAction(opponent.combo, context);
-    if (action === "raise") throw new Error("Curated raised-pot practice produced an unexpected blind 3-bet.");
+    if (action === "raise") throw new Error("Curated raised-pot practice produced an unexpected 3-bet after Hero called.");
     observeOpponent(opponent, context, action, `Preflop: ${opponent.position} ${action}s facing ${opener.position}'s ${formatMoney(state.openAmount)} open.`);
     if (action === "fold") {
       opponent.folded = true;
       opponent.status = "Folded to the open";
-      addAction(opponent.position, "folds");
+      addAction(opponent.position, "folds", "fold");
     } else {
       commitTo(opponent.id, state.openAmount);
       opponent.status = `Called ${formatMoney(state.openAmount)}`;
-      addAction(opponent.position, `calls ${formatMoney(state.openAmount)}`);
+      addAction(opponent.position, `calls ${formatMoney(state.openAmount)}`, "call");
     }
   }
   advanceStreet();
@@ -1269,15 +1276,15 @@ function opponentsRespondToThreeBet(target) {
     const context = contextFor(opponent);
     const action = sampleFishAction(opponent.combo, context);
     if (action === "raise") throw new Error("Curated raised-pot practice produced an unexpected 4-bet.");
-    observeOpponent(opponent, context, action, `Preflop: ${opponent.position} ${action}s facing your ${formatMoney(target)} squeeze.`);
+    observeOpponent(opponent, context, action, `Preflop: ${opponent.position} ${action}s facing your ${formatMoney(target)} ${state.callerCount ? "squeeze" : "3-bet"}.`);
     if (action === "fold") {
       opponent.folded = true;
-      opponent.status = "Folded to squeeze";
-      addAction(opponent.position, `folds to ${formatMoney(target)}`);
+      opponent.status = state.callerCount ? "Folded to squeeze" : "Folded to 3-bet";
+      addAction(opponent.position, `folds to ${formatMoney(target)}`, "fold");
     } else {
       commitTo(opponent.id, target);
       opponent.status = `Called ${formatMoney(target)}`;
-      addAction(opponent.position, `calls ${formatMoney(target)}`);
+      addAction(opponent.position, `calls ${formatMoney(target)}`, "call");
     }
   }
   advanceStreet();
@@ -1285,9 +1292,7 @@ function opponentsRespondToThreeBet(target) {
 
 function opponentsRespondAfterHeroCallsThreeBet() {
   const threeBettor = opponentById(state.threeBettorId);
-  for (const id of ["sb", "bb", state.openerId]) {
-    const opponent = opponentById(id);
-    if (!opponent || opponent.folded) continue;
+  for (const opponent of [...opponentsAfterHeroPreflop(), opponentById(state.openerId)]) {
     const context = {
       type: "preflop-vs-threebet",
       position: opponent.position,
@@ -1303,11 +1308,11 @@ function opponentsRespondAfterHeroCallsThreeBet() {
     if (action === "fold") {
       opponent.folded = true;
       opponent.status = "Folded to 3-bet";
-      addAction(opponent.position, "folds to the 3-bet");
+      addAction(opponent.position, "folds to the 3-bet", "fold");
     } else {
       commitTo(opponent.id, state.threeBetAmount);
       opponent.status = `Called ${formatMoney(state.threeBetAmount)}`;
-      addAction(opponent.position, `calls ${formatMoney(state.threeBetAmount)}`);
+      addAction(opponent.position, `calls ${formatMoney(state.threeBetAmount)}`, "call");
     }
   }
   advanceStreet();
@@ -1330,17 +1335,22 @@ function opponentsRespondToFourBet(target) {
     if (action === "fold") {
       opponent.folded = true;
       opponent.status = "Folded to 4-bet";
-      addAction(opponent.position, `folds to ${formatMoney(target)}`);
+      addAction(opponent.position, `folds to ${formatMoney(target)}`, "fold");
     } else {
       commitTo(opponent.id, target);
       opponent.status = `Called ${formatMoney(target)}`;
-      addAction(opponent.position, `calls ${formatMoney(target)}`);
+      addAction(opponent.position, `calls ${formatMoney(target)}`, "call");
     }
   }
   advanceStreet();
 }
 
 function advanceStreet() {
+  if (!activeOpponents().length) {
+    state.heroStatus = "Won uncontested";
+    finishHand("Every opponent folded. You win the pot.", false);
+    return;
+  }
   const currentIndex = STREET_ORDER.indexOf(state.street);
   if (currentIndex >= STREET_ORDER.length - 1) {
     finishHand("The river action is complete.", true);
@@ -1376,14 +1386,14 @@ function startMultiwayStreet() {
       const decision = fishDecisionForCombo(opponent.combo, context);
       observeOpponent(opponent, context, decision.action, `${streetLabel(state.street)}: ${opponent.position} ${decision.action}s before the ${state.heroPosition} acts.`);
       if (decision.action === "check") {
-        addAction(opponent.position, "checks");
+        addAction(opponent.position, "checks", "check");
         opponent.status = "Checked";
         continue;
       }
       openingBetFraction = decision.betFraction ?? (activeOpponents().length > 1 ? 0.33 : 0.50);
       const amount = Math.max(1, Math.round(state.pot * openingBetFraction));
       commit(opponent.id, amount);
-      addAction(opponent.position, `bets ${formatMoney(amount)} (${Math.round(openingBetFraction * 100)}% pot)`);
+      addAction(opponent.position, `bets ${formatMoney(amount)} (${Math.round(openingBetFraction * 100)}% pot)`, "bet");
       opponent.status = `Bet ${formatMoney(amount)}`;
       aggressor = opponent;
       aggressorContext = context;
@@ -1404,11 +1414,11 @@ function startMultiwayStreet() {
     if (action === "fold") {
       opponent.folded = true;
       opponent.status = "Folded to bet";
-      addAction(opponent.position, `folds to ${aggressor.position}'s bet`);
+      addAction(opponent.position, `folds to ${aggressor.position}'s bet`, "fold");
     } else if (action === "call") {
       commitTo(opponent.id, aggressor.committed);
       opponent.status = `Called ${formatMoney(aggressor.committed)}`;
-      addAction(opponent.position, `calls ${formatMoney(aggressor.committed)}`);
+      addAction(opponent.position, `calls ${formatMoney(aggressor.committed)}`, "call");
     } else {
       const raiseTarget = Math.min(
         opponent.committed + opponent.stack,
@@ -1416,7 +1426,7 @@ function startMultiwayStreet() {
       );
       commitTo(opponent.id, raiseTarget);
       opponent.status = `Raised to ${formatMoney(raiseTarget)}`;
-      addAction(opponent.position, `raises to ${formatMoney(raiseTarget)}`);
+      addAction(opponent.position, `raises to ${formatMoney(raiseTarget)}`, "raise");
       aggressor = opponent;
       aggressorContext = context;
       aggressionIsRaise = true;
@@ -1453,11 +1463,11 @@ function opponentsActAfterHeroCheck() {
     if (action === "fold") {
       opponent.folded = true;
       opponent.status = "Folded to bet";
-      addAction(opponent.position, `folds to ${aggressor.position}'s bet`);
+      addAction(opponent.position, `folds to ${aggressor.position}'s bet`, "fold");
     } else if (action === "call") {
       commitTo(opponent.id, aggressor.committed);
       opponent.status = `Called ${formatMoney(aggressor.committed)}`;
-      addAction(opponent.position, `calls ${formatMoney(aggressor.committed)}`);
+      addAction(opponent.position, `calls ${formatMoney(aggressor.committed)}`, "call");
     } else {
       const raiseTarget = Math.min(
         opponent.committed + opponent.stack,
@@ -1465,7 +1475,7 @@ function opponentsActAfterHeroCheck() {
       );
       commitTo(opponent.id, raiseTarget);
       opponent.status = `Raised to ${formatMoney(raiseTarget)}`;
-      addAction(opponent.position, `raises to ${formatMoney(raiseTarget)}`);
+      addAction(opponent.position, `raises to ${formatMoney(raiseTarget)}`, "raise");
       aggressor = opponent;
       aggressorContext = context;
       aggressionIsRaise = true;
@@ -1482,7 +1492,7 @@ function opponentsActAfterHeroCheck() {
       const decision = fishDecisionForCombo(opponent.combo, context);
       observeOpponent(opponent, context, decision.action, `${streetLabel(state.street)}: ${opponent.position} ${decision.action}s after the ${state.heroPosition} checks.`);
       if (decision.action === "check") {
-        addAction(opponent.position, "checks");
+        addAction(opponent.position, "checks", "check");
         opponent.status = "Checked";
         checkedAfterHero.push(opponent);
         continue;
@@ -1490,7 +1500,7 @@ function opponentsActAfterHeroCheck() {
       openingBetFraction = decision.betFraction ?? (activeOpponents().length > 1 ? 0.33 : 0.50);
       const amount = Math.max(1, Math.round(state.pot * openingBetFraction));
       commit(opponent.id, amount);
-      addAction(opponent.position, `bets ${formatMoney(amount)} (${Math.round(openingBetFraction * 100)}% pot)`);
+      addAction(opponent.position, `bets ${formatMoney(amount)} (${Math.round(openingBetFraction * 100)}% pot)`, "bet");
       opponent.status = `Bet ${formatMoney(amount)}`;
       aggressor = opponent;
       aggressorContext = context;
@@ -1524,13 +1534,13 @@ function opponentsRespondToBet(amount, fraction) {
     if (action === "fold") {
       opponent.folded = true;
       opponent.status = "Folded";
-      addAction(opponent.position, "folds");
+      addAction(opponent.position, "folds", "fold");
       continue;
     }
     if (action === "call") {
       commitTo(opponent.id, state.heroCommitted);
       opponent.status = `Called ${formatMoney(amount)}`;
-      addAction(opponent.position, `calls ${formatMoney(amount)}`);
+      addAction(opponent.position, `calls ${formatMoney(amount)}`, "call");
       continue;
     }
     const raiseTarget = Math.min(
@@ -1539,7 +1549,7 @@ function opponentsRespondToBet(amount, fraction) {
     );
     commitTo(opponent.id, raiseTarget);
     opponent.status = `Raised to ${formatMoney(opponent.committed)}`;
-    addAction(opponent.position, `raises to ${formatMoney(opponent.committed)}`);
+    addAction(opponent.position, `raises to ${formatMoney(opponent.committed)}`, "raise");
     const amountToCall = Math.max(0, opponent.committed - state.heroCommitted);
     settleOpponentsFacingRaise(opponent.id);
     pushHeroDecision(buildVsRaiseDecision(amountToCall, opponent.id));
@@ -1565,11 +1575,11 @@ function settleOpponentsFacingRaise(raiserId) {
     if (action === "fold") {
       opponent.folded = true;
       opponent.status = "Folded to raise";
-      addAction(opponent.position, `folds to ${raiser.position}'s raise`);
+      addAction(opponent.position, `folds to ${raiser.position}'s raise`, "fold");
     } else {
       commitTo(opponent.id, raiser.committed);
       opponent.status = `Called raise to ${formatMoney(raiser.committed)}`;
-      addAction(opponent.position, `calls to ${formatMoney(raiser.committed)}`);
+      addAction(opponent.position, `calls to ${formatMoney(raiser.committed)}`, "call");
     }
   }
 }
@@ -1585,11 +1595,11 @@ function opponentsRespondToHeroRaise(target) {
     if (action === "fold") {
       opponent.folded = true;
       opponent.status = "Folded to hero raise";
-      addAction(opponent.position, "folds to your raise");
+      addAction(opponent.position, "folds to your raise", "fold");
     } else {
       commitTo(opponent.id, target);
       opponent.status = `Called raise to ${formatMoney(target)}`;
-      addAction(opponent.position, `calls to ${formatMoney(target)}`);
+      addAction(opponent.position, `calls to ${formatMoney(target)}`, "call");
     }
   }
   if (!activeOpponents().length) {
@@ -1629,17 +1639,17 @@ function settleOpponentsAfterHeroCallsFishAggression(aggressorId, aggressiveActi
       );
       commitTo(opponent.id, raiseTarget);
       opponent.status = `Raised to ${formatMoney(raiseTarget)}`;
-      addAction(opponent.position, `raises to ${formatMoney(raiseTarget)}`);
+      addAction(opponent.position, `raises to ${formatMoney(raiseTarget)}`, "raise");
       return opponent.id;
     }
     if (action === "fold") {
       opponent.folded = true;
       opponent.status = `Folded to ${aggressiveAction}`;
-      addAction(opponent.position, `folds to ${aggressor.position}'s ${aggressiveAction}`);
+      addAction(opponent.position, `folds to ${aggressor.position}'s ${aggressiveAction}`, "fold");
     } else {
       commitTo(opponent.id, aggressor.committed);
       opponent.status = `Called to ${formatMoney(aggressor.committed)}`;
-      addAction(opponent.position, `calls to ${formatMoney(aggressor.committed)}`);
+      addAction(opponent.position, `calls to ${formatMoney(aggressor.committed)}`, "call");
     }
   }
   return null;
@@ -2156,7 +2166,13 @@ function revealOpponentRange(moment, opponentId = null) {
   elements.rangePanel.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-function renderCards(moment) {
+function renderActionContext(entry) {
+  if (!entry.facing) return "";
+  const paid = entry.paid > 0 ? ` · paid ${formatMoney(entry.paid)}` : "";
+  return `<span class="action-context">Facing ${escapeHtml(entry.facing)}${paid}</span>`;
+}
+
+function renderCards(moment, actions) {
   elements.heroPosition.textContent = `You · ${moment.heroPosition}`;
   elements.heroCards.innerHTML = moment.heroCards.map((card) => cardToHtml(card)).join("");
   elements.opponentSeats.innerHTML = moment.opponents.map((opponent) => {
@@ -2164,10 +2180,19 @@ function renderCards(moment) {
       ? opponent.combo.cards.map((card) => cardToHtml(card)).join("")
       : `<span class="card-back">?</span><span class="card-back">?</span>`;
     const cardLabel = opponent.combo ? `${opponent.position} cards ${opponent.combo.display}` : `${opponent.position} cards hidden`;
+    const line = actions.filter((entry) => entry.actor === opponent.position);
+    const waiting = moment.kind === "decision" && !opponent.folded
+      && line.every((entry) => entry.street !== moment.street);
+    const pending = waiting ? '<div class="seat-action">Waiting to act</div>' : "";
+    const history = line.length
+      ? `<ol class="seat-history" aria-label="${opponent.position} action history">${line.map((entry) =>
+        `<li><strong>${streetLabel(entry.street)}</strong> ${escapeHtml(entry.text)}${renderActionContext(entry)}</li>`,
+      ).join("")}</ol>`
+      : waiting ? "" : '<div class="seat-action">No decision recorded</div>';
     return `<div class="seat opponent-seat${opponent.folded ? " folded" : ""}" data-opponent-seat="${opponent.id}">
       <div class="seat-label"><strong>${opponent.position}</strong><span>${formatMoney(opponent.stack)}</span></div>
       <div class="card-row compact-cards" aria-label="${cardLabel}">${cards}</div>
-      <div class="seat-action">${opponent.status}</div>
+      ${history}${pending}
       <button type="button" class="seat-range-button" data-reveal-opponent-range="${opponent.id}" aria-label="Reveal ${opponent.position} range">Reveal range</button>
     </div>`;
   }).join("");
@@ -2278,10 +2303,14 @@ function render() {
   elements.historyLabel.textContent = `${historyIndex + 1} / ${path.length} · ${streetLabel(moment.street)} · ${tree.nodes.size} saved`;
   elements.historyBack.disabled = historyIndex === 0;
   elements.historyForward.disabled = historyIndex === path.length - 1;
-  elements.handLog.innerHTML = moment.actions.length
-    ? moment.actions.map((entry) => `<li><strong>${entry.actor}:</strong> ${entry.text}</li>`).join("")
+  const actions = describeTrainerActions(moment.actions, {
+    heroPosition: moment.heroPosition,
+    forcedBets: PRACTICE_FORCED_BETS,
+  });
+  elements.handLog.innerHTML = actions.length
+    ? actions.map((entry) => `<li><strong>${streetLabel(entry.street)} · ${escapeHtml(entry.actor)}</strong> ${escapeHtml(entry.text)}${renderActionContext(entry)}</li>`).join("")
     : "<li>No action yet.</li>";
-  renderCards(moment);
+  renderCards(moment, actions);
   renderDecision(moment);
   renderBranchTrail(path);
   if (rangeVisible) {

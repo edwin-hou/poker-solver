@@ -41,11 +41,10 @@ function takesEveryAction(range, contexts, action) {
     fishActionForCombo(combo, context) === action));
 }
 
+export const PRACTICE_FORCED_BETS = Object.freeze({ BTN: 1, SB: 2, BB: 3 });
+
 function baseCommitment(seat, bigBlind) {
-  if (seat.id === "btn") return 1;
-  if (seat.id === "sb") return 2;
-  if (seat.id === "bb") return bigBlind;
-  return 0;
+  return seat.position === "BB" ? bigBlind : (PRACTICE_FORCED_BETS[seat.position] ?? 0);
 }
 
 function unopenedContext(position, openBb = 4) {
@@ -226,27 +225,28 @@ function raisedPlan({ bigBlind, random }) {
   };
 }
 
-function threeBetPlan({ bigBlind, random }) {
+function threeBetPlan({ heroPosition = "BTN", bigBlind, random }) {
   const openAmount = 12;
   const threeBetAmount = 42;
   const openBb = openAmount / bigBlind;
   const threeBetBb = threeBetAmount / bigBlind;
   const openerId = "utg";
-  const threeBettorId = random() < 0.5 ? "hj" : "co";
-  const opener = SIX_HANDED_OPPONENTS.find((seat) => seat.id === openerId);
-  const threeBettor = SIX_HANDED_OPPONENTS.find((seat) => seat.id === threeBettorId);
+  const heroSeat = seatForPosition(heroPosition);
+  const threeBettorId = random() < 0.5 || heroSeat.order === 2 ? "hj" : "co";
+  const opener = SIX_HANDED_SEATS.find((seat) => seat.id === openerId);
+  const threeBettor = SIX_HANDED_SEATS.find((seat) => seat.id === threeBettorId);
   const smallTarget = 105;
   const largeTarget = 126;
   const fourBetContextsFor = (position, priorAction) => [smallTarget, largeTarget].map((target) =>
-    vsFourBetContext(position, "BTN", target / bigBlind, {
+    vsFourBetContext(position, heroPosition, target / bigBlind, {
       priorAction,
       openerPosition: opener.position,
       threeBettorPosition: threeBettor.position,
     }));
   const plans = new Map();
 
-  for (const id of EARLY_POSITIONS) {
-    const seat = SIX_HANDED_OPPONENTS.find((entry) => entry.id === id);
+  for (const seat of SIX_HANDED_SEATS.slice(0, heroSeat.order)) {
+    const { id } = seat;
     if (id === openerId) {
       plans.set(id, {
         action: "raise",
@@ -272,7 +272,7 @@ function threeBetPlan({ bigBlind, random }) {
       });
       continue;
     }
-    const facingThreeBet = EARLY_POSITIONS.indexOf(id) > EARLY_POSITIONS.indexOf(threeBettorId);
+    const facingThreeBet = seat.order > threeBettor.order;
     plans.set(id, {
       action: "fold",
       context: facingThreeBet
@@ -284,7 +284,7 @@ function threeBetPlan({ bigBlind, random }) {
           priorAction: "none",
           coldCallerCount: 0,
         }),
-      committed: 0,
+      committed: baseCommitment(seat, bigBlind),
       status: "Folded preflop",
       text: "folds",
       provenance: facingThreeBet
@@ -307,16 +307,17 @@ function threeBetPlan({ bigBlind, random }) {
       "call",
     )],
   ]);
-  for (const blindId of ["sb", "bb"]) {
-    const blind = SIX_HANDED_OPPONENTS.find((seat) => seat.id === blindId);
+  for (const seat of SIX_HANDED_SEATS.slice(heroSeat.order + 1)) {
+    const priorAction = ["sb", "bb"].includes(seat.id) ? "blind" : "none";
     const contexts = [
-      vsThreeBetContext(blind.position, threeBettor.position, threeBetBb, {
-        priorAction: "blind",
+      vsThreeBetContext(seat.position, threeBettor.position, threeBetBb, {
+        priorAction,
+        coldCallerCount: 1,
         openerPosition: opener.position,
       }),
-      ...fourBetContextsFor(blind.position, "blind"),
+      ...fourBetContextsFor(seat.position, priorAction),
     ];
-    constraints.set(blindId, (range) => range.filter((combo) => contexts.every((context) =>
+    constraints.set(seat.id, (range) => range.filter((combo) => contexts.every((context) =>
       fishActionForCombo(combo, context) !== "raise")));
   }
 
@@ -333,7 +334,7 @@ function threeBetPlan({ bigBlind, random }) {
     smallTarget,
     largeTarget,
     startingPot: 6 + openAmount + threeBetAmount,
-    spotLabel: `BTN facing ${opener.position} open + ${threeBettor.position} 3-bet`,
+    spotLabel: `${heroPosition} facing ${opener.position} open + ${threeBettor.position} 3-bet`,
   };
 }
 
@@ -349,8 +350,10 @@ function unopenedHeroPlan({ heroPosition, bigBlind }) {
       priorAction: ["sb", "bb"].includes(seat.id) ? "blind" : "none",
       coldCallerCount: 0,
     }));
+  const earlierSeats = SIX_HANDED_SEATS.slice(0, seatForPosition(heroPosition).order);
+  const plans = new Map(earlierSeats.map((seat) => [seat.id, foldedPreflopPlan(seat, bigBlind, unopenedContext(seat.position))]));
   const constraints = new Map();
-  for (const seat of SIX_HANDED_SEATS.filter((entry) => entry.position !== heroPosition)) {
+  for (const seat of SIX_HANDED_SEATS.slice(seatForPosition(heroPosition).order + 1)) {
     const contexts = responseContextsFor(seat);
     if (["co", "bb"].includes(seat.id)) {
       constraints.set(seat.id, (range) => takesEveryAction(range, contexts, "call"));
@@ -361,7 +364,7 @@ function unopenedHeroPlan({ heroPosition, bigBlind }) {
   }
   return {
     kind: "unopened",
-    plans: new Map(),
+    plans,
     constraints,
     limperCount: 0,
     callerCount: 0,
@@ -373,32 +376,37 @@ function unopenedHeroPlan({ heroPosition, bigBlind }) {
   };
 }
 
-function limpedHeroPlan({ heroPosition, bigBlind }) {
-  const limper = seatForPosition("UTG");
-  const smallTarget = 15;
-  const largeTarget = 21;
-  const plans = new Map([[
-    limper.id,
-    {
+function limpedHeroPlan({ heroPosition, bigBlind, limperCount = 1 }) {
+  const earlierSeats = SIX_HANDED_SEATS.slice(0, seatForPosition(heroPosition).order);
+  const limperIds = new Set(earlierSeats.slice(0, limperCount).map((seat) => seat.id));
+  const smallTarget = 15 + (limperCount - 1) * bigBlind;
+  const largeTarget = 21 + (limperCount - 1) * bigBlind;
+  const plans = new Map(earlierSeats.map((seat, index) => {
+    const context = index === 0
+      ? unopenedContext(seat.position)
+      : afterLimpContext(seat.position, 4, Math.min(index, limperCount));
+    const action = limperIds.has(seat.id) ? {
       action: "limp",
-      context: unopenedContext(limper.position),
+      context,
       committed: bigBlind,
       status: `Limped ${bigBlind}`,
       text: `limps ${bigBlind}`,
-      provenance: "Keep the wide, call-first hands this low-stakes loose-passive profile enters without raising.",
-    },
-  ]]);
+      provenance: "Keep hands this player enters for the price of the big blind.",
+    } : foldedPreflopPlan(seat, bigBlind, context);
+    return [seat.id, action];
+  }));
   const responseContextsFor = (seat) => [smallTarget, largeTarget].map((target) =>
     vsOpenContext(seat.position, heroPosition, target / bigBlind, {
-      priorAction: seat.id === limper.id
+      priorAction: limperIds.has(seat.id)
         ? "limped"
         : (["sb", "bb"].includes(seat.id) ? "blind" : "none"),
-      coldCallerCount: 1,
+      coldCallerCount: limperCount,
     }));
   const constraints = new Map();
   for (const seat of SIX_HANDED_SEATS.filter((entry) => entry.position !== heroPosition)) {
+    if (plans.get(seat.id)?.action === "fold") continue;
     const contexts = responseContextsFor(seat);
-    if ([limper.id, "bb"].includes(seat.id)) {
+    if (limperIds.has(seat.id) || seat.id === "bb") {
       constraints.set(seat.id, (range) => takesEveryAction(range, contexts, "call"));
     } else {
       constraints.set(seat.id, (range) => range.filter((combo) => contexts.every((context) =>
@@ -409,38 +417,35 @@ function limpedHeroPlan({ heroPosition, bigBlind }) {
     kind: "limped",
     plans,
     constraints,
-    limperCount: 1,
+    limperCount,
     callerCount: 0,
     openAmount: 0,
     openerId: null,
     smallTarget,
     largeTarget,
-    spotLabel: `${heroPosition} versus 1 limper`,
+    spotLabel: `${heroPosition} versus ${limperCount} limper${limperCount === 1 ? "" : "s"}`,
   };
 }
 
-function raisedHeroPlan({ heroPosition, bigBlind }) {
-  const configuration = {
-    CO: { opener: "UTG", caller: "HJ" },
-    SB: { opener: "UTG", caller: "CO" },
-    BB: { opener: "BTN", caller: "SB" },
-  }[heroPosition];
-  if (!configuration) throw new Error(`No raised practice configuration for ${heroPosition}.`);
-
+function raisedHeroPlan({ heroPosition, bigBlind, callerCount = 1 }) {
   const heroSeat = seatForPosition(heroPosition);
-  const opener = seatForPosition(configuration.opener);
-  const caller = seatForPosition(configuration.caller);
+  const earlierSeats = SIX_HANDED_SEATS.slice(0, heroSeat.order);
+  const opener = callerCount === 0 ? earlierSeats.at(-1)
+    : seatForPosition(heroPosition === "BB" && callerCount === 1 ? "BTN" : "UTG");
+  const callers = callerCount === 0 ? []
+    : earlierSeats.filter((seat) => seat.order > opener.order).slice(-callerCount);
+  const callerIds = new Set(callers.map((seat) => seat.id));
   const openAmount = 12;
   const openBb = openAmount / bigBlind;
-  const smallTarget = 48;
-  const largeTarget = 60;
+  const smallTarget = 36 + callerCount * openAmount;
+  const largeTarget = smallTarget + openAmount;
   const plans = new Map();
   let coldCallerCount = 0;
 
   for (const seat of SIX_HANDED_SEATS.filter((entry) => entry.order < heroSeat.order)) {
     let action = "fold";
     if (seat.id === opener.id) action = "raise";
-    if (seat.id === caller.id) action = "call";
+    if (callerIds.has(seat.id)) action = "call";
     const context = action === "raise"
       ? unopenedContext(seat.position, openBb)
       : opener.order < seat.order
@@ -476,7 +481,7 @@ function raisedHeroPlan({ heroPosition, bigBlind }) {
     vsThreeBetContext(seat.position, heroPosition, target / bigBlind, {
       priorAction,
       openerPosition: opener.position,
-      coldCallerCount: 1,
+      coldCallerCount: callerCount,
     }));
   const constraints = new Map([
     [opener.id, (range) => {
@@ -484,11 +489,11 @@ function raisedHeroPlan({ heroPosition, bigBlind }) {
       return actionRange(range, contexts[0], "call")
         .filter((combo) => fishActionForCombo(combo, contexts[1]) !== "raise");
     }],
-    [caller.id, (range) => {
+    ...callers.map((caller) => [caller.id, (range) => {
       const contexts = threeBetContextsFor(caller, "cold-called");
       return actionRange(range, contexts[0], "call")
         .filter((combo) => fishActionForCombo(combo, contexts[1]) !== "raise");
-    }],
+    }]),
   ]);
   for (const seat of SIX_HANDED_SEATS.filter((entry) => entry.position !== heroPosition)) {
     if (constraints.has(seat.id) || seat.order < heroSeat.order) continue;
@@ -498,7 +503,7 @@ function raisedHeroPlan({ heroPosition, bigBlind }) {
     );
     const openContext = vsOpenContext(seat.position, opener.position, openBb, {
       priorAction: ["sb", "bb"].includes(seat.id) ? "blind" : "none",
-      coldCallerCount: 2,
+      coldCallerCount: callerCount + 1,
     });
     constraints.set(seat.id, (range) => range.filter((combo) =>
       fishActionForCombo(combo, openContext) !== "raise"
@@ -510,25 +515,53 @@ function raisedHeroPlan({ heroPosition, bigBlind }) {
     plans,
     constraints,
     limperCount: 0,
-    callerCount: 1,
+    callerCount,
     openAmount,
     openerId: opener.id,
     smallTarget,
     largeTarget,
-    spotLabel: `${heroPosition} facing ${opener.position} raise + 1 caller`,
+    spotLabel: `${heroPosition} facing ${opener.position} raise${callerCount ? ` + ${callerCount} caller${callerCount === 1 ? "" : "s"}` : ""}`,
   };
 }
 
-function planForHeroPosition({ heroPosition, bigBlind, random }) {
-  if (heroPosition === "UTG") return unopenedHeroPlan({ heroPosition, bigBlind });
-  if (heroPosition === "HJ") return limpedHeroPlan({ heroPosition, bigBlind });
-  if (["CO", "SB", "BB"].includes(heroPosition)) {
-    return raisedHeroPlan({ heroPosition, bigBlind });
-  }
+function foldedPreflopPlan(seat, bigBlind, context) {
+  return {
+    action: "fold",
+    context,
+    committed: baseCommitment(seat, bigBlind),
+    status: "Folded preflop",
+    text: "folds",
+    provenance: "Keep hands this seat folds facing the action already in front.",
+  };
+}
+
+export function practiceScenarioKinds(heroPosition) {
+  const order = seatForPosition(heroPosition)?.order;
+  if (order === undefined) throw new Error(`Unknown six-handed hero position: ${heroPosition}`);
+  return [
+    ...(heroPosition !== "BB" ? ["unopened"] : []),
+    ...(order > 0 && heroPosition !== "BB" ? ["limped"] : []),
+    ...(order > 1 && heroPosition !== "BB" ? ["overlimped"] : []),
+    ...(order > 0 ? ["open-only"] : []),
+    ...(order > 1 ? ["raised", "threebet"] : []),
+    ...(order > 2 ? ["multi-caller"] : []),
+  ];
+}
+
+function planForHeroPosition({ heroPosition, bigBlind, random, scenarioKind }) {
   const roll = random();
-  if (roll < 0.35) return limpedPlan({ bigBlind, random });
-  if (roll < 0.78) return raisedPlan({ bigBlind, random });
-  return threeBetPlan({ bigBlind, random });
+  const defaults = { UTG: "unopened", HJ: "limped", CO: "raised", SB: "raised", BB: "raised" };
+  const kind = scenarioKind ?? defaults[heroPosition] ?? (roll < 0.35 ? "limped" : roll < 0.78 ? "raised" : "threebet");
+  const settings = { heroPosition, bigBlind, random };
+  if (kind === "unopened") return unopenedHeroPlan(settings);
+  if (kind === "limped" && heroPosition === "BTN") return limpedPlan(settings);
+  if (kind === "limped" || kind === "overlimped") {
+    return limpedHeroPlan({ ...settings, limperCount: kind === "overlimped" ? 2 : 1 });
+  }
+  if (kind === "threebet") return threeBetPlan(settings);
+  if (kind === "raised" && heroPosition === "BTN") return raisedPlan(settings);
+  const callerCount = { "open-only": 0, raised: 1, "multi-caller": 2 }[kind];
+  return raisedHeroPlan({ ...settings, callerCount });
 }
 
 /** Build an interesting six-seat spot with Hero in any position. */
@@ -545,18 +578,11 @@ export function createSixHandedPracticeScenario({
   if (!HERO_POSITIONS.includes(normalizedHeroPosition)) {
     throw new Error(`Unknown six-handed hero position: ${heroPosition}`);
   }
-  const roll = random();
-  const kind = scenarioKind ?? (roll < 0.35 ? "limped" : roll < 0.78 ? "raised" : "threebet");
-  if (normalizedHeroPosition === "BTN" && !["limped", "raised", "threebet"].includes(kind)) {
-    throw new Error(`Unknown six-handed scenario kind: ${kind}`);
+  if (scenarioKind !== undefined && !practiceScenarioKinds(normalizedHeroPosition).includes(scenarioKind)) {
+    throw new Error(`Invalid six-handed scenario ${scenarioKind} for ${normalizedHeroPosition}.`);
   }
-  const plan = normalizedHeroPosition === "BTN" && scenarioKind
-    ? kind === "threebet"
-      ? threeBetPlan({ bigBlind, random })
-      : kind === "raised"
-        ? raisedPlan({ bigBlind, random })
-        : limpedPlan({ bigBlind, random })
-    : planForHeroPosition({ heroPosition: normalizedHeroPosition, bigBlind, random });
+  // Keep the established random stream for callers that choose an explicit drill.
+  const plan = planForHeroPosition({ heroPosition: normalizedHeroPosition, bigBlind, random, scenarioKind });
   const hiddenCards = [...heroCards];
   const opponentSeats = SIX_HANDED_SEATS.filter((seat) => seat.position !== normalizedHeroPosition);
 
@@ -622,6 +648,8 @@ export function createSixHandedPracticeScenario({
         street: "preflop",
         actor: opponent.position,
         text: plan.plans.get(opponent.id).text,
+        kind: plan.plans.get(opponent.id).action,
+        committed: opponent.committed,
       })),
   };
 }

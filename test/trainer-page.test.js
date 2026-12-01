@@ -77,7 +77,7 @@ test("Pages publishes a branchable Beat Fish trainer with action ranges and hand
   assert.match(trainerJs, /nextHeroPositionIndex/);
   assert.match(trainerJs, /opponentsBeforeHeroPostflop/);
   assert.match(trainerJs, /opponentsActAfterHeroCheck/);
-  assert.match(trainerJs, /multiway-practice\.js\?v=hero-all-positions-v18/);
+  assert.match(trainerJs, /multiway-practice\.js\?v=preflop-lines-v19/);
   assert.match(trainerJs, /estimateHeroMultiwayEquity/);
   assert.match(trainerJs, /preflop-facing-open/);
   assert.match(trainerJs, /preflop-facing-threebet/);

@@ -12,6 +12,9 @@ import {
   partitionFishRange,
 } from "../src/index.js";
 
+import { PRACTICE_FORCED_BETS, practiceScenarioKinds } from "../src/multiway-practice.js";
+import { describeTrainerActions } from "../src/trainer-actions.js";
+
 function seededRandom(seed = 1) {
   let value = seed >>> 0;
   return () => {
@@ -298,4 +301,50 @@ test("multiway players check through to the in-position practice decision", () =
   const context = { type: "postflop-multiway-first", board };
 
   assert.ok(scenario.opponents.every((opponent) => fishActionForCombo(opponent.combo, context) === "check"));
+});
+
+test("expanded drills deal legal first-in, limp, open, squeeze, and cold 4-bet spots", () => {
+  const heroCards = parseCards("As Kd", { exact: 2 });
+  const callerCounts = { "open-only": 0, raised: 1, "multi-caller": 2 };
+  for (const heroPosition of HERO_POSITIONS) {
+    for (const scenarioKind of practiceScenarioKinds(heroPosition)) {
+      const scenario = createSixHandedPracticeScenario({
+        heroCards, heroPosition, scenarioKind, random: seededRandom(57),
+      });
+      const positions = scenario.preflopActions.map(({ actor }) => actor);
+      assert.deepEqual(positions, HERO_POSITIONS.slice(0, HERO_POSITIONS.indexOf(heroPosition)));
+      assert.ok(scenario.preflopActions.every(({ kind, committed }) => kind && committed >= 0));
+      if (scenarioKind in callerCounts) assert.equal(scenario.callerCount, callerCounts[scenarioKind]);
+      if (scenarioKind === "overlimped") assert.equal(scenario.limperCount, 2);
+      if (scenarioKind === "threebet") {
+        assert.equal(scenario.preflopActions.filter(({ kind }) => kind === "raise").length, 2);
+      }
+    }
+  }
+  assert.throws(() => createSixHandedPracticeScenario({ heroCards, heroPosition: "UTG", scenarioKind: "threebet" }),
+    /Invalid six-handed scenario/);
+});
+
+test("recorded decisions keep the preflop price and track a new raise after a flop call", () => {
+  const actions = [
+    { street: "preflop", actor: "UTG", kind: "raise", committed: 12 },
+    { street: "preflop", actor: "HJ", kind: "call", committed: 12 },
+    { street: "preflop", actor: "Hero", kind: "raise", committed: 42 },
+    { street: "preflop", actor: "BB", kind: "call", committed: 42 },
+    { street: "flop", actor: "Board", text: "Flop cards" },
+    { street: "flop", actor: "BB", kind: "check", committed: 0 },
+    { street: "flop", actor: "Hero", kind: "bet", committed: 30 },
+    { street: "flop", actor: "HJ", kind: "call", committed: 30 },
+    { street: "flop", actor: "BB", kind: "raise", committed: 100 },
+    { street: "flop", actor: "HJ", kind: "fold", committed: 30 },
+  ];
+  const result = describeTrainerActions(actions, { heroPosition: "BTN", forcedBets: PRACTICE_FORCED_BETS });
+  assert.equal(result[1].facing, "UTG open to $12 · $12 to call");
+  assert.equal(result[2].paid, 41);
+  assert.equal(result[3].facing, "Your 3-bet to $42 · $39 to call");
+  assert.equal(result[3].paid, 39);
+  assert.equal(result[5].facing, "No bet to call");
+  assert.equal(result[9].facing, "BB raise to $100 · $70 to call");
+  assert.equal(result[9].paid, 0);
+  assert.ok(actions.every((entry) => entry.facing === undefined));
 });
