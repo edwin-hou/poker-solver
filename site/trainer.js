@@ -61,6 +61,10 @@ const elements = {
   streetPill: $("#street-pill"),
   spotLabel: $("#spot-label"),
   potLabel: $("#pot-label"),
+  potNote: $("#pot-note"),
+  heroSpot: $("#hero-spot"),
+  heroDealer: $("#hero-dealer"),
+  heroWager: $("#hero-wager"),
   heroStack: $("#hero-stack"),
   heroPosition: $("#hero-position"),
   opponentSeats: $("#opponent-seats"),
@@ -330,6 +334,7 @@ function snapshotMoment({ kind = "decision", title, copy, decision = null, kicke
     smallTarget: state.smallTarget,
     largeTarget: state.largeTarget,
     heroStack: state.heroStack,
+    heroCommitted: state.heroCommitted,
     heroCards: [...state.heroCards],
     opponents: state.opponents.map((opponent) => cloneOpponent(opponent, { reveal: state.revealFish })),
     heroStatus: state.heroStatus,
@@ -2159,30 +2164,48 @@ function renderActionContext(entry) {
   return `<span class="action-context">Facing ${escapeHtml(entry.facing)}${paid}</span>`;
 }
 
+function chipAmount(amount) {
+  return amount > 0 ? `<span class="wager-amount"><span class="chip-icon" aria-hidden="true"></span><span class="visually-hidden">Committed this street </span><strong>${formatMoney(amount)}</strong></span>` : "";
+}
+
 function renderCards(moment, actions) {
+  const live = moment.kind === "decision";
+  const heroIndex = HERO_POSITIONS.indexOf(moment.heroPosition);
+  const clockwiseOffset = (position) =>
+    (HERO_POSITIONS.indexOf(position) - heroIndex + HERO_POSITIONS.length) % HERO_POSITIONS.length;
+
   elements.heroPosition.textContent = `You · ${moment.heroPosition}`;
   elements.heroCards.innerHTML = moment.heroCards.map((card) => cardToHtml(card)).join("");
-  elements.opponentSeats.innerHTML = moment.opponents.map((opponent) => {
+  elements.heroDealer.hidden = moment.heroPosition !== "BTN";
+  elements.heroSpot.classList.toggle("to-act", live);
+  elements.heroWager.innerHTML = chipAmount(live ? moment.heroCommitted : 0);
+  elements.potNote.hidden = !live || (moment.heroCommitted === 0 && moment.opponents.every(({ committed }) => committed === 0));
+
+  const clockwise = [...moment.opponents].sort((left, right) => clockwiseOffset(left.position) - clockwiseOffset(right.position));
+  elements.opponentSeats.innerHTML = clockwise.map((opponent) => {
     const cards = opponent.combo
       ? opponent.combo.cards.map((card) => cardToHtml(card)).join("")
-      : `<span class="card-back">?</span><span class="card-back">?</span>`;
+      : '<span class="card-back"></span><span class="card-back"></span>';
     const cardLabel = opponent.combo ? `${opponent.position} cards ${opponent.combo.display}` : `${opponent.position} cards hidden`;
     const profile = FISH_PROFILES[opponent.profile];
-    const line = actions.filter((entry) => entry.actor === opponent.position);
-    const waiting = moment.kind === "decision" && !opponent.folded
-      && line.every((entry) => entry.street !== moment.street);
-    const pending = waiting ? '<div class="seat-action">Waiting to act</div>' : "";
-    const history = line.length
-      ? `<ol class="seat-history" aria-label="${opponent.position} action history">${line.map((entry) =>
-        `<li><strong>${streetLabel(entry.street)}</strong> ${escapeHtml(entry.text)}${renderActionContext(entry)}</li>`,
-      ).join("")}</ol>`
-      : waiting ? "" : '<div class="seat-action">No decision recorded</div>';
-    return `<div class="seat opponent-seat${opponent.folded ? " folded" : ""}" data-opponent-seat="${opponent.id}">
-      <div class="seat-label"><strong>${opponent.position}</strong><span>${formatMoney(opponent.stack)}</span></div>
-      <div class="card-row compact-cards" aria-label="${cardLabel}">${cards}</div>
-      <div class="seat-profile" title="${escapeHtml(profile.read)}">${escapeHtml(profile.label)}</div>
-      ${history}${pending}
-      <button type="button" class="seat-range-button" data-reveal-opponent-range="${opponent.id}" aria-label="Reveal ${opponent.position} range">Reveal range</button>
+    const last = actions.findLast((entry) => entry.actor === opponent.position && entry.street === moment.street);
+    const status = opponent.folded ? "Folded"
+      : opponent.stack === 0 ? "All in"
+        : last?.text ?? (live ? "Yet to act" : opponent.combo ? "Showdown" : "");
+    const dealer = opponent.position === "BTN"
+      ? '<span class="dealer-button" role="img" aria-label="Dealer button" title="Dealer button">D</span>' : "";
+    return `<div class="table-spot table-spot-${clockwiseOffset(opponent.position)}${opponent.folded ? " folded" : ""}" data-opponent-seat="${opponent.id}">
+      <div class="seat opponent-seat">
+        <div class="seat-label">
+          <span class="seat-position"><strong>${opponent.position}</strong> ${dealer}</span>
+          <span class="seat-stack" title="Stack behind"><span class="chip-icon" aria-hidden="true"></span><span class="visually-hidden">Stack behind </span>${formatMoney(opponent.stack)}</span>
+        </div>
+        <div class="card-row compact-cards" role="img" aria-label="${escapeHtml(cardLabel)}">${cards}</div>
+        <div class="seat-action">${escapeHtml(status)}</div>
+        <div class="seat-profile" title="${escapeHtml(profile.read)}">${escapeHtml(profile.label)}</div>
+        <button type="button" class="seat-range-button" data-reveal-opponent-range="${opponent.id}" aria-label="Reveal ${opponent.position} range">Range</button>
+      </div>
+      <div class="seat-wager">${chipAmount(live ? opponent.committed : 0)}</div>
     </div>`;
   }).join("");
   for (const button of elements.opponentSeats.querySelectorAll("[data-reveal-opponent-range]")) {
@@ -2291,7 +2314,8 @@ function render() {
   const selectedOption = moment.kind === "decision" && moment.answer
     ? moment.decision.options.find((option) => option.id === moment.answer)
     : null;
-  elements.heroStatus.textContent = selectedOption?.label ?? moment.heroStatus;
+  elements.heroStatus.textContent = selectedOption ? "Selected · " + selectedOption.label
+    : moment.kind === "decision" ? "Your action" : moment.heroStatus;
   elements.historyLabel.textContent = `${historyIndex + 1} / ${path.length} · ${streetLabel(moment.street)} · ${tree.nodes.size} saved`;
   elements.historyBack.disabled = historyIndex === 0;
   elements.historyForward.disabled = historyIndex === path.length - 1;
