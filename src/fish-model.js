@@ -45,6 +45,34 @@ export const FISH_PROFILE = Object.freeze({
   ]),
 });
 
+export const FISH_PROFILES = Object.freeze({
+  sticky: Object.freeze({
+    label: "Sticky caller",
+    read: "Keeps calling with pairs at sizes that make other players fold.",
+    pairPriceScale: 1.35,
+  }),
+  "fast-value": Object.freeze({
+    label: "Fast value",
+    read: "Raises strong made hands early and usually calls with draws.",
+    pairPriceScale: 1,
+  }),
+  trapper: Object.freeze({
+    label: "Trapper",
+    read: "Can keep strong hands in flop checks and calls on dry boards.",
+    pairPriceScale: 1,
+  }),
+  aggressive: Object.freeze({
+    label: "Aggressive",
+    read: "Stabs checks and finds more draw or blocker bluffs in specific lines.",
+    pairPriceScale: 1,
+  }),
+  tight: Object.freeze({
+    label: "Tight caller",
+    read: "Lets marginal pairs go earlier and rarely takes a bluff lead.",
+    pairPriceScale: 0.7,
+  }),
+});
+
 const RANKS = "23456789TJQKA";
 const CATEGORY_STRENGTH = Object.freeze([0.12, 0.38, 0.72, 0.80, 0.86, 0.90, 0.96, 0.99, 1]);
 const CATEGORY_LABELS = Object.freeze([
@@ -560,6 +588,13 @@ function isCheckedToStab(features, street) {
   return street === "flop" && (features.twoOvercards || features.aceHigh);
 }
 
+function turnAddsDraw(combo, board, features) {
+  if (board.length !== 4 || !hasObviousDraw(features)) return false;
+  const flop = postflopHandFeatures(combo, board.slice(0, 3));
+  return (features.flushDraw && !flop.flushDraw)
+    || (features.straightDraw === "open-ended" && flop.straightDraw !== "open-ended");
+}
+
 function isNarrowRiverBlockerBluff(combo, board, context, features) {
   return board.length === 5
     && isHeadsUp(context)
@@ -710,12 +745,18 @@ function mixedOpenRaiseCount(classLabel, position) {
   return Number(MIXED_OPEN_RAISE_COUNTS[position]?.[classLabel] ?? 0);
 }
 
+const OVERSIZED_OPEN_VALUE = new Set(["AA", "KK", "QQ", "JJ", "AKs", "AKo", "AQs"]);
+
 function onlineFishUnopenedAction(combo, context) {
   const classLabel = combo.classLabel;
   const position = context.position ?? "CO";
   const afterLimp = context.type === "sixmax-after-limp";
   const obviousRaises = OBVIOUS_OPEN_RAISES[position] ?? OBVIOUS_OPEN_RAISES.CO;
   const isolationAdds = ISOLATION_RAISE_ADDITIONS[position] ?? ISOLATION_RAISE_ADDITIONS.CO;
+  if (!afterLimp && Number(context.openBb) >= 6) {
+    if (OVERSIZED_OPEN_VALUE.has(classLabel)) return "raise";
+    return loosePassiveEntry(classLabel, position, false) ? "limp" : "fold";
+  }
   if (obviousRaises.has(classLabel) || (afterLimp && isolationAdds.has(classLabel))) return "raise";
   const mixedRaises = mixedOpenRaiseCount(classLabel, position);
   if (!afterLimp && mixedRaises > 0 && exactComboMixIndex(combo) < mixedRaises) return "raise";
@@ -1018,17 +1059,27 @@ export function fishDecisionForCombo(combo, context = {}) {
   const river = board.length === 5;
   const street = board.length === 3 ? "flop" : board.length === 4 ? "turn" : "river";
   const headsUp = isHeadsUp(context);
-  const checkedTo = context.checkedTo === true || context.inPosition === true;
-  const donk = context.donk === true || (!checkedTo && context.wasPreflopAggressor === false);
+  const profile = context.profile;
+  const aggressive = profile === "aggressive";
+  const smallPotLead = headsUp && Number(context.preflopRaiseCount ?? 0) <= 1;
+  const trapFlop = profile === "trapper" && street === "flop" && headsUp
+    && features.aggressionTier === "strong" && dominantBoardSuit(board, 2) === null;
+  const checkedTo = context.checkedTo ?? (context.inPosition === true);
+  const donk = context.donk ?? (!checkedTo && context.wasPreflopAggressor === false);
   const observedBetFraction = Number(context.betFraction);
   const hasObservedBetSize = Number.isFinite(observedBetFraction);
   const observedSmallBet = !hasObservedBetSize || observedBetFraction <= 0.50;
   const observedLargeBet = !hasObservedBetSize || observedBetFraction >= 0.90;
 
+  const firstAction = type === "postflop-first" || type === "postflop-multiway-first";
+  if (firstAction && trapFlop) {
+    return fishDecision("check", perception, "This player slow-plays strong made hands on a dry heads-up flop. The check can still contain value.");
+  }
+
   if (type === "postflop-multiway-first") {
     // Multiway donks are one of the live pool's most under-bluffed actions.
     // Heads-up is deliberately routed through the looser donk/stab rules below.
-    if (headsUp && donk && observedSmallBet && isHeadsUpDonkBluff(features, street)) {
+    if (smallPotLead && donk && profile !== "tight" && observedSmallBet && isHeadsUpDonkBluff(features, street)) {
       const intent = hasObviousDraw(features) ? "semi-bluff" : "bluff";
       return fishDecision(
         "bet",
@@ -1062,6 +1113,11 @@ export function fishDecisionForCombo(combo, context = {}) {
       return fishDecision("bet", perception, `The fish sees ${perception.madeHand} as obvious value and bets to get paid or protect it.`, { intent: "value", betFraction: headsUp ? 0.66 : 0.33 });
     }
 
+    if (river && aggressive && smallPotLead && observedSmallBet && context.heroCheckedBackPreviousStreet
+      && features.aggressionTier === "air" && hasObviousDraw(postflopHandFeatures(combo, board.slice(0, 4)))) {
+      return fishDecision("bet", perception, "This aggressive player stabs a missed draw after Hero checked back the turn.", { intent: "bluff", betFraction: 0.50 });
+    }
+
     if (observedLargeBet && isNarrowRiverBlockerBluff(combo, board, context, features)) {
       return fishDecision(
         "bet",
@@ -1092,7 +1148,10 @@ export function fishDecisionForCombo(combo, context = {}) {
       && aceHighTurn(board)
       && context.wasPreflopAggressor
       && context.previousFishAction === "bet";
-    if (checkedTo && headsUp && (isCheckedToStab(features, street) || pairedTurnBluff || aceTurnBarrel)) {
+    const looseFlopStab = aggressive && street === "flop" && smallPotLead && features.aggressionTier === "air";
+    const ordinaryStab = profile !== "tight" && (smallPotLead || aggressive)
+      && isCheckedToStab(features, street);
+    if (checkedTo && headsUp && (ordinaryStab || looseFlopStab || pairedTurnBluff || aceTurnBarrel)) {
       const intent = hasObviousDraw(features) ? "semi-bluff" : "bluff";
       const sizingFits = street === "flop" ? observedSmallBet : !hasObservedBetSize || observedBetFraction <= 0.75;
       if (sizingFits && (street === "flop" || pairedTurnBluff || aceTurnBarrel || hasObviousDraw(features))) {
@@ -1105,7 +1164,7 @@ export function fishDecisionForCombo(combo, context = {}) {
       }
     }
 
-    if (donk && headsUp && observedSmallBet && isHeadsUpDonkBluff(features, street)) {
+    if (donk && smallPotLead && profile !== "tight" && observedSmallBet && isHeadsUpDonkBluff(features, street)) {
       const intent = hasObviousDraw(features) ? "semi-bluff" : "bluff";
       return fishDecision("bet", perception, `This is a heads-up donk, a line live players bluff much more often than its multiway version. ${perception.label} is the fish's obvious candidate.`, { intent, betFraction: 0.33 });
     }
@@ -1136,6 +1195,9 @@ export function fishDecisionForCombo(combo, context = {}) {
       if (context.allIn === true) {
         return fishDecision("call", perception, `The fish will not fold ${perception.madeHand} to the shove, but cannot raise an all-in bettor.`, { intent: "value" });
       }
+      if (trapFlop) {
+        return fishDecision("call", perception, "This player can flat a strong hand on a dry heads-up flop and preserve weaker bets.");
+      }
       if (raisesObviousValue(features, betFraction)) {
         return fishDecision("raise", perception, `The fish sees ${perception.madeHand} as obvious value and raises without looking for a balanced bluff.`, { intent: "value" });
       }
@@ -1145,7 +1207,9 @@ export function fishDecisionForCombo(combo, context = {}) {
     const flopSemiBluffRaise = street === "flop"
       && context.allIn !== true
       && betFraction <= 0.50
-      && (isStrongSemiBluff(features) || (headsUp && features.nutFlushDraw));
+      && profile !== "fast-value" && profile !== "tight"
+      && (isStrongSemiBluff(features) || (headsUp && features.nutFlushDraw)
+        || (aggressive && smallPotLead && features.straightDraw === "open-ended"));
     if (flopSemiBluffRaise) {
       return fishDecision(
         "raise",
@@ -1157,10 +1221,24 @@ export function fishDecisionForCombo(combo, context = {}) {
       );
     }
 
+    if (aggressive && headsUp && context.allIn !== true && betFraction <= 0.75) {
+      const freshDraw = smallPotLead && turnAddsDraw(combo, board, features)
+        && (context.previousFishAction === "check" || context.previousFishAction === "call");
+      const blocker = board.length >= 4 && features.aggressionTier === "air"
+        && hasNutFlushBlocker(combo, board)
+        && (context.previousFishAction === "call" || context.barrelCount > 0);
+      if (freshDraw || blocker) {
+        return fishDecision("raise", perception, freshDraw
+          ? "The turn brought a new draw after a passive street, and this player can raise small bets with it."
+          : "The preceding line can contain a bare nut-flush blocker, which this player can raise as a bluff.",
+        { intent: freshDraw || hasObviousDraw(features) ? "semi-bluff" : "bluff" });
+      }
+    }
+
     // Calling-station behavior is still size- and street-sensitive. Medium
     // showdown value calls smaller bets but is never promoted into a bluff
     // merely because a paired board makes the evaluator say "two pair."
-    const madeCap = pairCallCap(features, street);
+    const madeCap = pairCallCap(features, street) * (FISH_PROFILES[profile]?.pairPriceScale ?? 1);
     const drawCap = drawCallCap(features, street);
     if (features.aggressionTier === "showdown" && betFraction <= Math.max(madeCap, drawCap)) {
       return fishDecision("call", perception, `The fish sees ${perception.label} and the ${Math.round(betFraction * 100)}% pot price still feels affordable.`);
@@ -1194,7 +1272,7 @@ export function fishDecisionForCombo(combo, context = {}) {
       if (features.aggressionTier === "strong") {
         return fishDecision("call", perception, `The fish cannot release ${perception.madeHand}, but does not invent a thin river reraise.`);
       }
-      const cap = pairCallCap(features, street) * 0.55;
+      const cap = pairCallCap(features, street) * (FISH_PROFILES[profile]?.pairPriceScale ?? 1) * 0.55;
       if (["overpair", "top-pair"].includes(features.pairTier) && raiseFraction <= cap) {
         return fishDecision("call", perception, `The raise is small enough for the fish to pay off with ${perception.madeHand}.`);
       }
@@ -1203,7 +1281,7 @@ export function fishDecisionForCombo(combo, context = {}) {
     if (features.aggressionTier === "strong") {
       return fishDecision("call", perception, `The fish is not folding ${perception.madeHand}, but passively calls instead of building a balanced reraising range.`);
     }
-    const continueCap = Math.max(pairCallCap(features, street) * 0.75, drawCallCap(features, street) * 0.75);
+    const continueCap = Math.max(pairCallCap(features, street) * (FISH_PROFILES[profile]?.pairPriceScale ?? 1), drawCallCap(features, street)) * 0.75;
     if (raiseFraction <= continueCap && (features.aggressionTier === "showdown" || drawCallCap(features, street) > 0)) {
       return fishDecision("call", perception, `The fish remains attached to ${perception.label} because the raise still looks affordable.`);
     }

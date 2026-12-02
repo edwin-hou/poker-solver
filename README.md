@@ -11,7 +11,7 @@ Everything runs locally in the browser. Cards, ranges, strategies, and trainer h
 
 ## Beat Fish trainer
 
-`site/trainer.html` is an original 150bb six-handed exploit-training surface built around a transparent basic loose-passive online player archetype.
+`site/trainer.html` is an original 150bb six-handed exploit trainer. Each opponent has an independent range and a postflop read. The [strategy notes](docs/beat-fish-strategy.md) explain the model and its public sources.
 
 - Hands begin preflop and can continue through river.
 - Five opponents occupy UTG, HJ, CO, SB, and BB around a BTN hero. Early seats use position- and action-aware fold, limp, open-raise, call, and 3-bet ranges. Curated limped pots, open-plus-caller pots, and early-position open/3-bet pots make the BTN solve isolation, overcall, squeeze, cold-call, and 4-bet decisions instead of repeatedly opening into five folds.

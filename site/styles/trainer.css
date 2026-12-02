@@ -158,6 +158,19 @@ body {
 .seat-label span { color: var(--muted); }
 .seat-action { min-height: 18px; color: #b8c7d8; font-size: 12px; text-align: center; }
 .board-zone { display: grid; justify-items: center; gap: 10px; }
+.preflop-recap {
+  max-width: 100%;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(102,227,196,.23);
+  border-radius: 8px;
+  background: rgba(6,16,29,.72);
+  color: #d1eee8;
+  font-size: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.preflop-recap span { margin-right: 5px; color: #9ccdc3; font-size: 11px; }
 .board-caption { color: var(--muted-2); font-size: 10px; text-transform: uppercase; letter-spacing: .12em; }
 .card-row { display: flex; gap: 7px; align-items: center; justify-content: center; flex-wrap: wrap; }
 .card,
@@ -273,7 +286,7 @@ body {
   padding: 10px 7px;
   gap: 7px;
 }
-.opponent-seat.folded > :not(.seat-range-button) { opacity: .46; filter: saturate(.55); }
+.opponent-seat.folded > :is(.seat-label, .compact-cards) { opacity: .46; filter: saturate(.55); }
 .opponent-seat .seat-label { font-size: 10px; }
 .opponent-seat .seat-action { font-size: 10px; }
 .seat-range-button {
@@ -724,3 +737,21 @@ body {
   .history-thread-layout { grid-template-columns: 1fr; }
   .history-street-tabs { grid-template-columns: 1fr 1fr; }
 }
+
+.seat-history {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+.seat-history li + li { border-top: 1px solid var(--line); padding-top: 5px; }
+.action-context { display: block; color: #9eb3cd; font-size: .91em; line-height: 1.35; }
+
+.seat-profile { color: #a8d9d0; font-size: 11px; line-height: 1.3; text-align: center; }
+.trainer-model-details summary { cursor: pointer; color: #b8c7d8; font-size: 12px; }
+.trainer-model-details small { display: block; margin-top: 8px; }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  HERO_POSITIONS,
   createDeck,
   createFishRange,
   createSixHandedPracticeScenario,
@@ -10,6 +11,9 @@ import {
   parseCards,
   partitionFishRange,
 } from "../src/index.js";
+
+import { PRACTICE_FORCED_BETS, practiceScenarioKinds } from "../src/multiway-practice.js";
+import { describeTrainerActions, summarizePreflopReraise, trainerPostflopContext } from "../src/trainer-actions.js";
 
 function seededRandom(seed = 1) {
   let value = seed >>> 0;
@@ -40,6 +44,39 @@ test("six-handed practice deals five distinct opponents and preserves real blind
   assert.ok(scenario.opponents.every((opponent) => opponent.stack + opponent.committed === 450));
   assert.equal(scenario.startingPot, 6 + scenario.limperCount * 3);
   assert.ok(scenario.opponents.every((opponent) => opponent.range.every((combo) => !("probability" in combo))));
+});
+
+test("practice generates a real six-handed table with Hero in every position", () => {
+  const heroCards = parseCards("As Kd", { exact: 2 });
+  const expectedKinds = {
+    UTG: "unopened",
+    HJ: "limped",
+    CO: "raised",
+    SB: "raised",
+    BB: "raised",
+  };
+
+  for (const [index, heroPosition] of HERO_POSITIONS.entries()) {
+    const scenario = createSixHandedPracticeScenario({
+      heroCards,
+      heroPosition,
+      random: seededRandom(100 + index),
+    });
+    const dealt = [...heroCards, ...scenario.opponents.flatMap((opponent) => opponent.combo.cards)];
+    const tablePositions = [heroPosition, ...scenario.opponents.map((opponent) => opponent.position)];
+
+    assert.equal(scenario.heroPosition, heroPosition);
+    assert.equal(scenario.opponents.length, 5);
+    assert.deepEqual([...tablePositions].sort(), [...HERO_POSITIONS].sort());
+    assert.equal(new Set(dealt).size, dealt.length);
+    assert.equal(
+      scenario.startingPot,
+      scenario.heroCommitted + scenario.opponents.reduce((sum, opponent) => sum + opponent.committed, 0),
+    );
+    assert.equal(scenario.heroStack + scenario.heroCommitted, 450);
+    assert.ok(scenario.opponents.every((opponent) => opponent.stack + opponent.committed === 450));
+    if (expectedKinds[heroPosition]) assert.equal(scenario.kind, expectedKinds[heroPosition]);
+  }
 });
 
 test("both isolation sizings create a genuinely multiway flop without curated premium 3-bets", () => {
@@ -264,4 +301,109 @@ test("multiway players check through to the in-position practice decision", () =
   const context = { type: "postflop-multiway-first", board };
 
   assert.ok(scenario.opponents.every((opponent) => fishActionForCombo(opponent.combo, context) === "check"));
+});
+
+test("expanded drills deal legal first-in, limp, open, squeeze, and cold 4-bet spots", () => {
+  const heroCards = parseCards("As Kd", { exact: 2 });
+  const callerCounts = { "open-only": 0, raised: 1, "multi-caller": 2 };
+  for (const heroPosition of HERO_POSITIONS) {
+    for (const scenarioKind of practiceScenarioKinds(heroPosition)) {
+      const scenario = createSixHandedPracticeScenario({
+        heroCards, heroPosition, scenarioKind, random: seededRandom(57),
+      });
+      const positions = scenario.preflopActions.map(({ actor }) => actor);
+      assert.deepEqual(positions, HERO_POSITIONS.slice(0, HERO_POSITIONS.indexOf(heroPosition)));
+      assert.ok(scenario.preflopActions.every(({ kind, committed }) => kind && committed >= 0));
+      if (scenarioKind in callerCounts) assert.equal(scenario.callerCount, callerCounts[scenarioKind]);
+      if (scenarioKind === "overlimped") assert.equal(scenario.limperCount, 2);
+      if (scenarioKind === "threebet") {
+        assert.equal(scenario.preflopActions.filter(({ kind }) => kind === "raise").length, 2);
+      }
+    }
+  }
+  assert.throws(() => createSixHandedPracticeScenario({ heroCards, heroPosition: "UTG", scenarioKind: "threebet" }),
+    /Invalid six-handed scenario/);
+});
+
+test("recorded decisions keep the preflop price and track a new raise after a flop call", () => {
+  const actions = [
+    { street: "preflop", actor: "UTG", kind: "raise", committed: 12 },
+    { street: "preflop", actor: "HJ", kind: "call", committed: 12 },
+    { street: "preflop", actor: "Hero", kind: "raise", committed: 42 },
+    { street: "preflop", actor: "BB", kind: "call", committed: 42 },
+    { street: "flop", actor: "Board", text: "Flop cards" },
+    { street: "flop", actor: "BB", kind: "check", committed: 0 },
+    { street: "flop", actor: "Hero", kind: "bet", committed: 30 },
+    { street: "flop", actor: "HJ", kind: "call", committed: 30 },
+    { street: "flop", actor: "BB", kind: "raise", committed: 100 },
+    { street: "flop", actor: "HJ", kind: "fold", committed: 30 },
+  ];
+  const result = describeTrainerActions(actions, { heroPosition: "BTN", forcedBets: PRACTICE_FORCED_BETS });
+  assert.equal(result[1].facing, "UTG open to $12 · $12 to call");
+  assert.equal(result[2].paid, 41);
+  assert.equal(result[3].facing, "Your 3-bet to $42 · $39 to call");
+  assert.equal(result[3].paid, 39);
+  assert.equal(result[5].facing, "No bet to call");
+  assert.equal(result[9].facing, "BB raise to $100 · $70 to call");
+  assert.equal(result[9].paid, 0);
+  assert.ok(actions.every((entry) => entry.facing === undefined));
+});
+
+test("postflop context uses the last shown raiser and Hero's actual checkback", () => {
+  const opponent = { id: "bb", position: "BB", stack: 390, profile: "aggressive", postflopLine: [] };
+  const source = {
+    heroPosition: "BTN", heroStack: 390, opponents: [opponent], pot: 63,
+    street: "flop", board: parseCards("Ks 7s 2d", { exact: 3 }),
+    actions: [
+      { street: "preflop", actor: "BB", kind: "raise" },
+      { street: "preflop", actor: "Hero", kind: "raise" },
+    ],
+  };
+  const flop = trainerPostflopContext(source, opponent, "postflop-first");
+  assert.equal(flop.preflopRaiseCount, 2);
+  assert.equal(flop.wasPreflopAggressor, false);
+  assert.equal(flop.donk, true);
+
+  source.street = "river";
+  source.board = parseCards("Ks 7s 2d 9c 3h", { exact: 5 });
+  source.actions.push({ street: "turn", actor: "BB", kind: "check" }, { street: "turn", actor: "Hero", kind: "check" });
+  const river = trainerPostflopContext(source, opponent, "postflop-first");
+  assert.equal(river.heroCheckedBackPreviousStreet, true);
+  assert.equal(river.donk, false);
+  assert.equal(river.profile, "aggressive");
+});
+
+test("oversized openings deal and display a narrower public range", () => {
+  const heroCards = parseCards("4s 6d", { exact: 2 });
+  const options = { heroCards, heroPosition: "BB", random: seededRandom(11) };
+  const normal = createSixHandedPracticeScenario({ ...options, scenarioKind: "open-only" });
+  const large = createSixHandedPracticeScenario({ ...options, scenarioKind: "large-open" });
+  const openingRange = (spot) => spot.opponents.find(({ id }) => id === spot.openerId).range;
+  assert.equal(large.openAmount, 18);
+  assert.equal(large.callerCount, 0);
+  assert.match(large.spotLabel, /oversized open/);
+  assert.ok(openingRange(large).length < openingRange(normal).length);
+  assert.ok(openingRange(large).every(({ classLabel }) => ["AA", "KK", "QQ", "JJ", "AKs", "AKo", "AQs"].includes(classLabel)));
+});
+
+test("the board recap names callers of the final preflop reraise", () => {
+  const squeeze = [
+    { street: "preflop", actor: "UTG", kind: "raise", committed: 12 },
+    { street: "preflop", actor: "HJ", kind: "call", committed: 12 },
+    { street: "preflop", actor: "Hero", kind: "raise", committed: 48 },
+    { street: "preflop", actor: "UTG", kind: "call", committed: 48 },
+  ];
+  assert.equal(summarizePreflopReraise(squeeze.slice(0, 2)), "");
+  assert.equal(summarizePreflopReraise(squeeze.slice(0, 3)), "");
+  assert.equal(summarizePreflopReraise(squeeze), "UTG called your $48 3-bet");
+  assert.equal(summarizePreflopReraise([
+    ...squeeze,
+    { street: "preflop", actor: "HJ", kind: "call", committed: 48 },
+    { street: "flop", actor: "BB", kind: "call", committed: 30 },
+  ]), "UTG and HJ called your $48 3-bet");
+  assert.equal(summarizePreflopReraise([
+    ...squeeze.slice(0, 3),
+    { street: "preflop", actor: "UTG", kind: "raise", committed: 110 },
+    { street: "preflop", actor: "Hero", kind: "call", committed: 110 },
+  ]), "You called UTG’s $110 4-bet");
 });
