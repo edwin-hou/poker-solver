@@ -17,7 +17,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="styles/base.css" />
-    <link rel="stylesheet" href="styles/trainer.css?v=preflop-recap-v21" />
+    <link rel="stylesheet" href="styles/trainer.css?v=table-chips-v22" />
   </head>
   <body>
     <header class="topbar">
@@ -63,15 +63,18 @@
               <span class="street-pill" id="street-pill">Preflop</span>
               <span class="spot-label" id="spot-label">6-handed BTN practice · 150bb</span>
             </div>
-            <div class="pot-display"><small>Pot</small><strong id="pot-label">$6</strong></div>
           </div>
 
-          <div class="poker-table" aria-label="Poker table state">
-            <div class="opponent-seats" id="opponent-seats" aria-label="Opponent seats and recorded decisions"></div>
+          <div class="poker-table" aria-label="Six-handed poker table">
+            <div class="opponent-seats" id="opponent-seats"></div>
 
             <div class="board-zone">
-              <span class="board-caption">Board</span>
-              <div class="card-row board-row" id="board-cards" aria-live="polite">
+              <div class="pot-display" aria-live="polite">
+                <small>Pot total</small>
+                <strong id="pot-label">$6</strong>
+                <span id="pot-note" hidden>Includes chips in front</span>
+              </div>
+              <div class="card-row board-row" id="board-cards" aria-label="Community cards" aria-live="polite">
                 <span class="empty-card">—</span><span class="empty-card">—</span><span class="empty-card">—</span><span class="empty-card">—</span><span class="empty-card">—</span>
               </div>
               <p class="preflop-recap" id="preflop-recap" hidden>
@@ -79,10 +82,16 @@
               </p>
             </div>
 
-            <div class="seat seat-hero">
-              <div class="seat-label"><strong id="hero-position">You · UTG</strong><span id="hero-stack">$450</span></div>
-              <div class="card-row" id="hero-cards" aria-label="Your hole cards"></div>
-              <div class="seat-action" id="hero-status">Decision pending</div>
+            <div class="table-spot table-spot-hero" id="hero-spot">
+              <div class="seat-wager" id="hero-wager"></div>
+              <div class="seat seat-hero">
+                <div class="seat-label">
+                  <span class="seat-position"><strong id="hero-position">You · UTG</strong> <span class="dealer-button" id="hero-dealer" role="img" aria-label="Dealer button" title="Dealer button" hidden>D</span></span>
+                  <span class="seat-stack" title="Stack behind"><span class="chip-icon" aria-hidden="true"></span><span class="visually-hidden">Stack behind </span><span id="hero-stack">$450</span></span>
+                </div>
+                <div class="card-row hero-cards" id="hero-cards" aria-label="Your hole cards"></div>
+                <div class="seat-action" id="hero-status">Your action</div>
+              </div>
             </div>
           </div>
 
@@ -263,6 +272,6 @@ Fish checks</textarea>
       </section>
     </main>
 
-    <script type="module" src="trainer.js?v=preflop-recap-v21"></script>
+    <script type="module" src="trainer.js?v=table-chips-v22"></script>
   </body>
 </html>
